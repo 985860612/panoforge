@@ -1,18 +1,30 @@
-import AppKit
 import SwiftUI
 
 struct PanoramaCanvas: View {
     @ObservedObject var model: WorkspaceModel
+    @State private var zoom: CGFloat = 1
+    @State private var resetToken = 0
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .bottomLeading) {
             Color(red: 0.105, green: 0.115, blue: 0.125)
 
-            if let url = model.panoramaURL, let image = NSImage(contentsOf: url) {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .padding(22)
+            if let url = model.panoramaURL {
+                InteractivePanoramaView(url: url, zoom: $zoom, resetToken: resetToken)
+
+                HStack(spacing: 8) {
+                    Text("\(Int(zoom * 100))%")
+                    Text("拖动平移 · 滚轮缩放 · 双击复位")
+                        .foregroundStyle(.white.opacity(0.58))
+                    Button("适合窗口") { resetToken += 1 }
+                        .buttonStyle(FlatButtonStyle())
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(.white.opacity(0.88))
+                .padding(7)
+                .background(Color.black.opacity(0.58))
+                .clipShape(RoundedRectangle(cornerRadius: 3))
+                .padding(10)
             } else if model.isProcessing {
                 VStack(spacing: 12) {
                     ProgressView()
@@ -36,4 +48,3 @@ struct PanoramaCanvas: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
-
