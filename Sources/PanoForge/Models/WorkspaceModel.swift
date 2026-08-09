@@ -15,6 +15,7 @@ final class WorkspaceModel: ObservableObject {
     @Published var rollDegrees = 0.0
     @Published var cropPercent = 0.0
     @Published var fanPercent = 0.0
+    @Published var centerBulgePercent = 0.0
     @Published var panoramaURL: URL?
     @Published var panoramaInfo: PanoramaRenderResult?
     @Published private(set) var isGeometryPreviewDirty = false
@@ -31,6 +32,7 @@ final class WorkspaceModel: ObservableObject {
     private var renderedRollDegrees = 0.0
     private var renderedCropPercent = 0.0
     private var renderedFanPercent = 0.0
+    private var renderedCenterBulgePercent = 0.0
 
     var canStitch: Bool { photos.count >= 2 && !isProcessing }
     var canExport: Bool {
@@ -42,6 +44,9 @@ final class WorkspaceModel: ObservableObject {
     var previewRollDelta: Double { rollDegrees - renderedRollDegrees }
     var previewCropDelta: Double { cropPercent - renderedCropPercent }
     var previewFanDelta: Double { fanPercent - renderedFanPercent }
+    var previewCenterBulgeDelta: Double {
+        centerBulgePercent - renderedCenterBulgePercent
+    }
 
     var panoramaDescription: String? {
         guard let panoramaInfo else { return nil }
@@ -103,6 +108,7 @@ final class WorkspaceModel: ObservableObject {
                 renderedRollDegrees = request.rollDegrees
                 renderedCropPercent = request.cropPercent
                 renderedFanPercent = request.fanPercent
+                renderedCenterBulgePercent = request.centerBulgePercent
                 isGeometryPreviewDirty = false
                 statusText = "预览完成；调整参数后可重新生成，或导出原始画质"
             } catch PanoEngineError.cancelled {
@@ -174,6 +180,7 @@ final class WorkspaceModel: ObservableObject {
         rollDegrees = 0
         cropPercent = 0
         fanPercent = 0
+        centerBulgePercent = 0
         markGeometryChanged()
     }
 
@@ -199,7 +206,8 @@ final class WorkspaceModel: ObservableObject {
             pitchDegrees: pitchDegrees,
             rollDegrees: rollDegrees,
             cropPercent: cropPercent,
-            fanPercent: fanPercent
+            fanPercent: fanPercent,
+            centerBulgePercent: centerBulgePercent
         )
     }
 
@@ -227,6 +235,7 @@ final class WorkspaceModel: ObservableObject {
         renderedRollDegrees = 0
         renderedCropPercent = 0
         renderedFanPercent = 0
+        renderedCenterBulgePercent = 0
     }
 
     private func exportPreview(to destination: URL) {

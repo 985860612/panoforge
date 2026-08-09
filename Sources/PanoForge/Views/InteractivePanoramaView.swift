@@ -10,6 +10,7 @@ struct InteractivePanoramaView: NSViewRepresentable {
     let rollDegrees: Double
     let cropPercent: Double
     let fanPercent: Double
+    let centerBulgePercent: Double
     let onGeometryChange: (Double, Double) -> Void
 
     func makeNSView(context: Context) -> PanoramaImageView {
@@ -31,7 +32,8 @@ struct InteractivePanoramaView: NSViewRepresentable {
                 pitchDegrees: pitchDegrees,
                 rollDegrees: rollDegrees,
                 cropPercent: cropPercent,
-                fanPercent: fanPercent
+                fanPercent: fanPercent,
+                centerBulgePercent: centerBulgePercent
             )
         )
     }
@@ -43,6 +45,7 @@ private struct PanoramaPreviewGeometry: Equatable {
     let rollDegrees: Double
     let cropPercent: Double
     let fanPercent: Double
+    let centerBulgePercent: Double
 }
 
 final class PanoramaImageView: NSView {
@@ -60,7 +63,8 @@ final class PanoramaImageView: NSView {
         pitchDegrees: 0,
         rollDegrees: 0,
         cropPercent: 0,
-        fanPercent: 0
+        fanPercent: 0,
+        centerBulgePercent: 0
     )
 
     override var acceptsFirstResponder: Bool { true }
@@ -118,7 +122,8 @@ final class PanoramaImageView: NSView {
         context.cgContext.translateBy(x: -center.x, y: -center.y)
         context.imageInterpolation = .high
         let destinationRect = NSRect(origin: origin, size: drawSize)
-        if abs(geometry.fanPercent) < 0.01 {
+        if abs(geometry.fanPercent) < 0.01 &&
+            abs(geometry.centerBulgePercent) < 0.01 {
             image.draw(
                 in: destinationRect,
                 from: sourceRect,
@@ -130,24 +135,38 @@ final class PanoramaImageView: NSView {
         } else {
             NSBezierPath(rect: destinationRect).addClip()
             let sliceCount = min(192, max(48, Int(drawSize.width / 10)))
-            let strength = CGFloat(min(max(geometry.fanPercent, -100), 100)) / 100
+            let fanStrength = CGFloat(min(max(geometry.fanPercent, -100), 100)) / 100
+            let bulgeStrength = CGFloat(
+                min(max(geometry.centerBulgePercent, -100), 100)
+            ) / 100
+            func bulgeSourcePosition(_ position: CGFloat) -> CGFloat {
+                let normalizedX = position * 2 - 1
+                let influence = pow(max(0, 1 - normalizedX * normalizedX), 2)
+                let sourceX = normalizedX * (1 - bulgeStrength * 0.42 * influence)
+                return (sourceX + 1) * 0.5
+            }
             for index in 0..<sliceCount {
                 let start = CGFloat(index) / CGFloat(sliceCount)
                 let end = CGFloat(index + 1) / CGFloat(sliceCount)
                 let normalizedX = ((start + end) * 0.5 * 2) - 1
-                let verticalOffset = strength * drawSize.height * 0.22 *
+                let influence = pow(max(0, 1 - normalizedX * normalizedX), 2)
+                let verticalOffset = fanStrength * drawSize.height * 0.22 *
                     normalizedX * normalizedX
+                let verticalScale = max(0.58, 1 + bulgeStrength * 0.42 * influence)
+                let sourceStart = bulgeSourcePosition(start)
+                let sourceEnd = bulgeSourcePosition(end)
                 let sourceSlice = NSRect(
-                    x: sourceRect.minX + sourceRect.width * start,
+                    x: sourceRect.minX + sourceRect.width * sourceStart,
                     y: sourceRect.minY,
-                    width: sourceRect.width * (end - start),
+                    width: sourceRect.width * max(sourceEnd - sourceStart, 0.0001),
                     height: sourceRect.height
                 )
                 let destinationSlice = NSRect(
                     x: destinationRect.minX + destinationRect.width * start,
-                    y: destinationRect.minY + verticalOffset,
+                    y: destinationRect.midY - destinationRect.height * verticalScale * 0.5 +
+                        verticalOffset,
                     width: destinationRect.width * (end - start) + 1,
-                    height: destinationRect.height
+                    height: destinationRect.height * verticalScale
                 )
                 image.draw(
                     in: destinationSlice,

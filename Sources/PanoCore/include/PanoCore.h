@@ -38,6 +38,7 @@ typedef struct PFStitchOptions {
     double roll_degrees;
     double crop_percent;
     double fan_percent;
+    double center_bulge_percent;
 } PFStitchOptions;
 
 typedef struct PFRenderInfo {

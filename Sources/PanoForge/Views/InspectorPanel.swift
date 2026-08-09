@@ -159,6 +159,16 @@ struct InspectorPanel: View {
             Text("正值两侧上扬，负值两侧下压")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
+            GeometrySlider(
+                title: "中心突出",
+                value: $model.centerBulgePercent,
+                range: -100...100,
+                suffix: "%",
+                onChanged: model.markGeometryChanged
+            )
+            Text("正值放大中心，负值收缩中心")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
             Text("按住 Command 在预览中拖动，可调整水平与垂直视角")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)

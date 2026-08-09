@@ -367,6 +367,84 @@ void crop_black_borders(cv::Mat &panorama) {
     crop_to_valid_coverage(panorama, gray > 0);
 }
 
+void apply_center_bulge(
+    cv::Mat &panorama,
+    cv::Mat &coverage_mask,
+    double percent
+) {
+    const double strength = std::clamp(percent, -100.0, 100.0) / 100.0;
+    if (std::abs(strength) < 0.0001) {
+        return;
+    }
+    if (coverage_mask.empty() || coverage_mask.size() != panorama.size()) {
+        throw std::runtime_error(
+            "Center bulge coverage mask does not match the panorama"
+        );
+    }
+
+    cv::Mat bulged(panorama.size(), panorama.type(), cv::Scalar::all(0));
+    cv::Mat bulged_mask(coverage_mask.size(), coverage_mask.type(), cv::Scalar::all(0));
+    const double center_x = (panorama.cols - 1) * 0.5;
+    const double center_y = (panorama.rows - 1) * 0.5;
+    const double radius_x = std::max(center_x, 1.0);
+    const double radius_y = std::max(center_y, 1.0);
+
+    constexpr int tile_width = 384;
+    constexpr double maximum_scale_change = 0.42;
+    for (int left = 0; left < panorama.cols; left += tile_width) {
+        const int width = std::min(tile_width, panorama.cols - left);
+        cv::Mat map_x(panorama.rows, width, CV_32F);
+        cv::Mat map_y(panorama.rows, width, CV_32F);
+        for (int local_x = 0; local_x < width; ++local_x) {
+            const int output_x = left + local_x;
+            const double normalized_x = (output_x - center_x) / radius_x;
+            for (int output_y = 0; output_y < panorama.rows; ++output_y) {
+                const double normalized_y = (output_y - center_y) / radius_y;
+                const double radius_squared =
+                    normalized_x * normalized_x + normalized_y * normalized_y;
+                const double edge_distance = std::max(0.0, 1.0 - radius_squared);
+                const double influence = edge_distance * edge_distance;
+                const double source_scale =
+                    1.0 - strength * maximum_scale_change * influence;
+                map_x.at<float>(output_y, local_x) = static_cast<float>(
+                    center_x + (output_x - center_x) * source_scale
+                );
+                map_y.at<float>(output_y, local_x) = static_cast<float>(
+                    center_y + (output_y - center_y) * source_scale
+                );
+            }
+        }
+
+        const cv::Rect tile_region(left, 0, width, panorama.rows);
+        cv::Mat image_tile;
+        cv::remap(
+            panorama,
+            image_tile,
+            map_x,
+            map_y,
+            cv::INTER_LINEAR,
+            cv::BORDER_CONSTANT,
+            cv::Scalar::all(0)
+        );
+        image_tile.copyTo(bulged(tile_region));
+
+        cv::Mat mask_tile;
+        cv::remap(
+            coverage_mask,
+            mask_tile,
+            map_x,
+            map_y,
+            cv::INTER_NEAREST,
+            cv::BORDER_CONSTANT,
+            cv::Scalar::all(0)
+        );
+        mask_tile.copyTo(bulged_mask(tile_region));
+    }
+
+    panorama = std::move(bulged);
+    coverage_mask = std::move(bulged_mask);
+}
+
 void apply_fan_curve(cv::Mat &panorama, cv::Mat &coverage_mask, double percent) {
     const double strength = std::clamp(percent, -100.0, 100.0) / 100.0;
     if (std::abs(strength) < 0.0001) {
@@ -1136,6 +1214,7 @@ int stitch_paths_advanced(
         cv::rotate(panorama, panorama, cv::ROTATE_90_CLOCKWISE);
         cv::rotate(blended_mask, blended_mask, cv::ROTATE_90_CLOCKWISE);
     }
+    apply_center_bulge(panorama, blended_mask, options.center_bulge_percent);
     apply_fan_curve(panorama, blended_mask, options.fan_percent);
     crop_to_valid_coverage(panorama, blended_mask);
     crop_by_percent(panorama, options.crop_percent);
@@ -1156,7 +1235,7 @@ int stitch_paths_advanced(
 }  // namespace
 
 extern "C" const char *pf_core_version(void) {
-    return "0.3.0";
+    return "0.4.0";
 }
 
 extern "C" int pf_probe_image(
