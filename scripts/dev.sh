@@ -14,5 +14,5 @@ for package in libraw opencv; do
   }
 done
 
+echo "正在启动 PanoForge；窗口关闭前终端会保持运行。"
 exec swift run PanoForge
-
