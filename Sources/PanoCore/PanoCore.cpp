@@ -478,7 +478,7 @@ std::vector<std::string> read_manifest(const std::string &path) {
 cv::Ptr<cv::Stitcher> make_configured_stitcher(const PFStitchOptions &options) {
     cv::Ptr<cv::Stitcher> stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
     stitcher->setFeaturesMatcher(
-        cv::makePtr<cv::detail::BestOf2NearestRangeMatcher>(4, false, 0.3f, 6, 6)
+        cv::makePtr<cv::detail::BestOf2NearestRangeMatcher>(1, false, 0.3f, 6, 6)
     );
     stitcher->setWarper(make_warper(static_cast<PFProjection>(options.projection)));
     stitcher->setPanoConfidenceThresh(0.45);
@@ -587,6 +587,93 @@ WarpPlan make_warp_plan(
         plan.sizes.push_back(region.size());
     }
     return plan;
+}
+
+void validate_camera_topology(
+    const std::vector<SourceFrame> &frames,
+    const std::vector<cv::detail::CameraParams> &cameras,
+    double work_scale,
+    const PFStitchOptions &options
+) {
+    if (frames.size() != cameras.size() || cameras.size() < 2) {
+        throw std::runtime_error("Camera topology does not match the selected images");
+    }
+
+    constexpr double maximum_adjacent_angle = 55.0 * CV_PI / 180.0;
+    for (size_t index = 1; index < cameras.size(); ++index) {
+        cv::Mat previous;
+        cv::Mat current;
+        cameras[index - 1].R.convertTo(previous, CV_64F);
+        cameras[index].R.convertTo(current, CV_64F);
+        const cv::Mat relative = current * previous.t();
+        const double cosine = std::clamp(
+            (cv::trace(relative)[0] - 1.0) * 0.5,
+            -1.0,
+            1.0
+        );
+        const double angle = std::acos(cosine);
+        if (!std::isfinite(angle) || angle > maximum_adjacent_angle) {
+            throw std::runtime_error(
+                "Camera estimation is unstable: adjacent photos produced an implausible rotation"
+            );
+        }
+    }
+
+    const double safe_work_scale = work_scale > 0 ? work_scale : 1.0;
+    std::vector<cv::Size> source_sizes;
+    std::vector<double> aspects;
+    source_sizes.reserve(frames.size());
+    aspects.reserve(frames.size());
+    for (const SourceFrame &frame : frames) {
+        source_sizes.push_back(frame.proxy.size());
+        aspects.push_back(1.0 / safe_work_scale);
+    }
+
+    PFStitchOptions neutral_options = options;
+    neutral_options.yaw_degrees = 0;
+    neutral_options.pitch_degrees = 0;
+    neutral_options.roll_degrees = 0;
+    const WarpPlan plan = make_warp_plan(source_sizes, cameras, aspects, neutral_options);
+
+    cv::Rect canvas;
+    long double total_warped_area = 0;
+    size_t weak_adjacent_overlaps = 0;
+    for (size_t index = 0; index < plan.sizes.size(); ++index) {
+        const cv::Size size = plan.sizes[index];
+        if (size.width <= 0 || size.height <= 0) {
+            throw std::runtime_error("Camera estimation produced an empty warped image");
+        }
+        const cv::Rect region(plan.corners[index], size);
+        canvas = index == 0 ? region : canvas | region;
+        total_warped_area += static_cast<long double>(size.area());
+
+        if (index == 0) {
+            continue;
+        }
+        const cv::Rect previous(plan.corners[index - 1], plan.sizes[index - 1]);
+        const cv::Rect overlap = previous & region;
+        const double smaller_area = static_cast<double>(std::min(previous.area(), region.area()));
+        const double overlap_ratio = smaller_area > 0 ? overlap.area() / smaller_area : 0;
+        if (overlap_ratio < 0.0025) {
+            ++weak_adjacent_overlaps;
+        }
+    }
+
+    const size_t allowed_weak_overlaps = std::max<size_t>(1, (frames.size() - 1) / 5);
+    if (weak_adjacent_overlaps > allowed_weak_overlaps) {
+        throw std::runtime_error(
+            "Camera estimation is discontinuous: adjacent photos do not overlap after projection"
+        );
+    }
+
+    const long double canvas_area =
+        static_cast<long double>(canvas.width) * static_cast<long double>(canvas.height);
+    if (canvas.width <= 0 || canvas.height <= 0 || !std::isfinite(static_cast<double>(canvas_area)) ||
+        total_warped_area <= 0 || canvas_area / total_warped_area > 12.0L) {
+        throw std::runtime_error(
+            "Camera estimation produced a sparse panorama canvas; check photo order and overlap"
+        );
+    }
 }
 
 void apply_gain_map(cv::Mat &image, const cv::Mat &gain_map) {
@@ -772,7 +859,10 @@ int stitch_paths_advanced(
             active.push_back(selected[static_cast<size_t>(source_index)]);
         }
         work_scale = stitcher->workScale();
+    }
 
+    validate_camera_topology(active, cameras, work_scale, options);
+    if (!reused_camera_cache) {
         auto updated_cache = std::make_unique<CameraAnalysisCache>();
         updated_cache->selected_paths = selected_paths;
         updated_cache->cameras = cameras;
@@ -1073,7 +1163,7 @@ extern "C" int pf_stitch_files(
 
         cv::Ptr<cv::Stitcher> stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
         stitcher->setFeaturesMatcher(
-            cv::makePtr<cv::detail::BestOf2NearestRangeMatcher>(4, false, 0.3f, 6, 6)
+            cv::makePtr<cv::detail::BestOf2NearestRangeMatcher>(1, false, 0.3f, 6, 6)
         );
         const PFProjection projection = static_cast<PFProjection>(projection_value);
         stitcher->setWarper(make_warper(projection));
