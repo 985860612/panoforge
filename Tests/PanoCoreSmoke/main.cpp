@@ -26,7 +26,7 @@ int cancel_after_progress(void *context) {
 }  // namespace
 
 int main(int argc, char **argv) {
-    if (std::strcmp(pf_core_version(), "0.3.0") != 0) {
+    if (std::strcmp(pf_core_version(), "0.4.0") != 0) {
         std::cerr << "Unexpected PanoCore version\n";
         return 1;
     }
@@ -69,16 +69,26 @@ int main(int argc, char **argv) {
         std::strcmp(argv[1], "--advanced-fan-negative") == 0 ||
         std::strcmp(argv[1], "--advanced-fisheye-fan") == 0 ||
         std::strcmp(argv[1], "--advanced-fan-original") == 0 ||
+        std::strcmp(argv[1], "--advanced-bulge") == 0 ||
+        std::strcmp(argv[1], "--advanced-bulge-negative") == 0 ||
+        std::strcmp(argv[1], "--advanced-fisheye-bulge") == 0 ||
+        std::strcmp(argv[1], "--advanced-bulge-original") == 0 ||
         std::strcmp(argv[1], "--advanced-cancel") == 0
     )) {
         std::memset(error, 0, sizeof(error));
         const bool original = std::strcmp(argv[1], "--advanced-original") == 0 ||
-            std::strcmp(argv[1], "--advanced-fan-original") == 0;
+            std::strcmp(argv[1], "--advanced-fan-original") == 0 ||
+            std::strcmp(argv[1], "--advanced-bulge-original") == 0;
         const bool fisheye = std::strcmp(argv[1], "--advanced-fisheye") == 0 ||
-            std::strcmp(argv[1], "--advanced-fisheye-fan") == 0;
+            std::strcmp(argv[1], "--advanced-fisheye-fan") == 0 ||
+            std::strcmp(argv[1], "--advanced-fisheye-bulge") == 0;
         const bool fan = std::strcmp(argv[1], "--advanced-fan") == 0 ||
             std::strcmp(argv[1], "--advanced-fisheye-fan") == 0 ||
             std::strcmp(argv[1], "--advanced-fan-original") == 0;
+        const bool bulge = std::strcmp(argv[1], "--advanced-bulge") == 0 ||
+            std::strcmp(argv[1], "--advanced-bulge-negative") == 0 ||
+            std::strcmp(argv[1], "--advanced-fisheye-bulge") == 0 ||
+            std::strcmp(argv[1], "--advanced-bulge-original") == 0;
         PFStitchOptions options{};
         options.projection = fisheye
             ? PFProjectionFisheye
@@ -89,6 +99,10 @@ int main(int argc, char **argv) {
         options.fan_percent = std::strcmp(argv[1], "--advanced-fan-negative") == 0
             ? -45.0
             : fan ? 45.0 : 0.0;
+        options.center_bulge_percent =
+            std::strcmp(argv[1], "--advanced-bulge-negative") == 0
+                ? -45.0
+                : bulge ? 45.0 : 0.0;
         PFRenderInfo info{};
         const bool should_cancel = std::strcmp(argv[1], "--advanced-cancel") == 0;
         CancellationState cancellation_state;
