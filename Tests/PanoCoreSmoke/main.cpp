@@ -1,5 +1,6 @@
 #include "PanoCore.h"
 
+#include <chrono>
 #include <cstring>
 #include <iostream>
 #include <thread>
@@ -26,7 +27,7 @@ int cancel_after_progress(void *context) {
 }  // namespace
 
 int main(int argc, char **argv) {
-    if (std::strcmp(pf_core_version(), "0.5.0") != 0) {
+    if (std::strcmp(pf_core_version(), "0.5.1") != 0) {
         std::cerr << "Unexpected PanoCore version\n";
         return 1;
     }
@@ -76,6 +77,7 @@ int main(int argc, char **argv) {
         std::strcmp(argv[1], "--advanced-bulge-unanchored") == 0 ||
         std::strcmp(argv[1], "--advanced-fan-anchored") == 0 ||
         std::strcmp(argv[1], "--advanced-anchored-combined") == 0 ||
+        std::strcmp(argv[1], "--advanced-repeat") == 0 ||
         std::strcmp(argv[1], "--advanced-cancel") == 0
     )) {
         std::memset(error, 0, sizeof(error));
@@ -121,18 +123,38 @@ int main(int argc, char **argv) {
         for (int index = 3; index < argc; ++index) {
             inputs.push_back(argv[index]);
         }
-        const int stitch_result = pf_stitch_files_ex(
-            inputs.data(),
-            inputs.size(),
-            argv[2],
-            &options,
-            &info,
-            should_cancel ? &count_progress : &print_progress,
-            should_cancel ? &cancel_after_progress : nullptr,
-            should_cancel ? &cancellation_state : nullptr,
-            error,
-            sizeof(error)
-        );
+        const bool repeat = std::strcmp(argv[1], "--advanced-repeat") == 0;
+        int stitch_result = 0;
+        const int render_count = repeat ? 2 : 1;
+        for (int render = 0; render < render_count; ++render) {
+            if (repeat && render == 1) {
+                options.center_bulge_percent = -35.0;
+                options.crop_percent = 2.0;
+            }
+            const auto started_at = std::chrono::steady_clock::now();
+            stitch_result = pf_stitch_files_ex(
+                inputs.data(),
+                inputs.size(),
+                argv[2],
+                &options,
+                &info,
+                should_cancel ? &count_progress : &print_progress,
+                should_cancel ? &cancel_after_progress : nullptr,
+                should_cancel ? &cancellation_state : nullptr,
+                error,
+                sizeof(error)
+            );
+            const double elapsed = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - started_at
+            ).count();
+            if (repeat) {
+                std::cout << "Render " << render + 1 << " elapsed " << elapsed
+                          << " seconds at " << info.width << "x" << info.height << "\n";
+            }
+            if (stitch_result != 0) {
+                break;
+            }
+        }
         if (should_cancel && stitch_result == 4) {
             std::cout << "Cancellation smoke test passed\n";
             return 0;
