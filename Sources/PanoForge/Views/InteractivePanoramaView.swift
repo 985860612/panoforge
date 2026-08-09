@@ -136,6 +136,12 @@ final class PanoramaImageView: NSView {
                 respectFlipped: true,
                 hints: nil
             )
+        } else if geometry.edgeAnchoring {
+            drawAnchoredGeometry(
+                image: image,
+                sourceRect: sourceRect,
+                destinationRect: destinationRect
+            )
         } else {
             NSBezierPath(rect: destinationRect).addClip()
             let sliceCount = min(192, max(48, Int(drawSize.width / 10)))
@@ -156,9 +162,7 @@ final class PanoramaImageView: NSView {
                 let influence = pow(max(0, 1 - normalizedX * normalizedX), 2)
                 let verticalOffset = fanStrength * drawSize.height * 0.22 *
                     normalizedX * normalizedX
-                let verticalScale = geometry.edgeAnchoring
-                    ? 1
-                    : max(0.58, 1 + bulgeStrength * 0.42 * influence)
+                let verticalScale = max(0.58, 1 + bulgeStrength * 0.42 * influence)
                 let sourceStart = bulgeSourcePosition(start)
                 let sourceEnd = bulgeSourcePosition(end)
                 let sourceSlice = NSRect(
@@ -167,16 +171,13 @@ final class PanoramaImageView: NSView {
                     width: sourceRect.width * max(sourceEnd - sourceStart, 0.0001),
                     height: sourceRect.height
                 )
-                let freeY = destinationRect.midY -
+                let destinationY = destinationRect.midY -
                     destinationRect.height * verticalScale * 0.5 + verticalOffset
-                let anchoredY = destinationRect.minY + min(verticalOffset, 0)
                 let destinationSlice = NSRect(
                     x: destinationRect.minX + destinationRect.width * start,
-                    y: geometry.edgeAnchoring ? anchoredY : freeY,
+                    y: destinationY,
                     width: destinationRect.width * (end - start) + 1,
-                    height: geometry.edgeAnchoring
-                        ? destinationRect.height + abs(verticalOffset)
-                        : destinationRect.height * verticalScale
+                    height: destinationRect.height * verticalScale
                 )
                 image.draw(
                     in: destinationSlice,
@@ -189,6 +190,92 @@ final class PanoramaImageView: NSView {
             }
         }
         context.restoreGraphicsState()
+    }
+
+    private func drawAnchoredGeometry(
+        image: NSImage,
+        sourceRect: NSRect,
+        destinationRect: NSRect
+    ) {
+        NSBezierPath(rect: destinationRect).addClip()
+        let columnCount = min(80, max(48, Int(destinationRect.width / 18)))
+        let rowCount = min(32, max(16, Int(destinationRect.height / 18)))
+        let fanStrength = CGFloat(min(max(geometry.fanPercent, -100), 100)) / 100
+        let bulgeStrength = CGFloat(
+            min(max(geometry.centerBulgePercent, -100), 100)
+        ) / 100
+
+        for row in 0..<rowCount {
+            let startY = CGFloat(row) / CGFloat(rowCount)
+            let endY = CGFloat(row + 1) / CGFloat(rowCount)
+            for column in 0..<columnCount {
+                let startX = CGFloat(column) / CGFloat(columnCount)
+                let endX = CGFloat(column + 1) / CGFloat(columnCount)
+                let topLeft = anchoredSourcePoint(
+                    x: startX, y: startY, fanStrength: fanStrength,
+                    bulgeStrength: bulgeStrength
+                )
+                let topRight = anchoredSourcePoint(
+                    x: endX, y: startY, fanStrength: fanStrength,
+                    bulgeStrength: bulgeStrength
+                )
+                let bottomLeft = anchoredSourcePoint(
+                    x: startX, y: endY, fanStrength: fanStrength,
+                    bulgeStrength: bulgeStrength
+                )
+                let bottomRight = anchoredSourcePoint(
+                    x: endX, y: endY, fanStrength: fanStrength,
+                    bulgeStrength: bulgeStrength
+                )
+                let minimumX = min(min(topLeft.x, topRight.x), min(bottomLeft.x, bottomRight.x))
+                let maximumX = max(max(topLeft.x, topRight.x), max(bottomLeft.x, bottomRight.x))
+                let minimumY = min(min(topLeft.y, topRight.y), min(bottomLeft.y, bottomRight.y))
+                let maximumY = max(max(topLeft.y, topRight.y), max(bottomLeft.y, bottomRight.y))
+                let mappedSource = NSRect(
+                    x: sourceRect.minX + sourceRect.width * minimumX,
+                    y: sourceRect.minY + sourceRect.height * minimumY,
+                    width: max(sourceRect.width * (maximumX - minimumX), 0.0001),
+                    height: max(sourceRect.height * (maximumY - minimumY), 0.0001)
+                )
+                let destinationCell = NSRect(
+                    x: destinationRect.minX + destinationRect.width * startX,
+                    y: destinationRect.minY + destinationRect.height * startY,
+                    width: destinationRect.width * (endX - startX) + 0.75,
+                    height: destinationRect.height * (endY - startY) + 0.75
+                )
+                image.draw(
+                    in: destinationCell,
+                    from: mappedSource,
+                    operation: .sourceOver,
+                    fraction: 1,
+                    respectFlipped: true,
+                    hints: nil
+                )
+            }
+        }
+    }
+
+    private func anchoredSourcePoint(
+        x: CGFloat,
+        y: CGFloat,
+        fanStrength: CGFloat,
+        bulgeStrength: CGFloat
+    ) -> NSPoint {
+        let normalizedX = x * 2 - 1
+        let fanInfluence = max(0, 1 - normalizedX * normalizedX)
+        let fanY = min(
+            max(y - fanStrength * 0.22 * fanInfluence * sin(.pi * y), 0),
+            1
+        )
+        let normalizedY = fanY * 2 - 1
+        let radiusSquared = normalizedX * normalizedX + normalizedY * normalizedY
+        let edgeDistance = max(0, 1 - radiusSquared)
+        let influence = edgeDistance * edgeDistance
+        let sourceScale = 1 - bulgeStrength * 0.42 * influence
+        return NSPoint(
+            x: min(max((normalizedX * sourceScale + 1) * 0.5, 0), 1),
+            y: min(max((normalizedY * sourceScale + 1) * 0.5, 0), 1)
+        )
     }
 
     override func mouseDown(with event: NSEvent) {
