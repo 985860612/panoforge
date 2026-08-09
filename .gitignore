@@ -1,0 +1,9 @@
+.build/
+.swiftpm/
+.worktrees/
+DerivedData/
+*.pto
+*.pano-cache/
+*.xcuserstate
+.DS_Store
+
