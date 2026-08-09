@@ -56,6 +56,9 @@ struct InspectorPanel: View {
             ForEach(PanoramaProjection.allCases) { projection in
                 Button {
                     model.projection = projection
+                    if model.panoramaURL != nil {
+                        model.statusText = "已选择\(projection.title)投影，重新拼接后更新预览"
+                    }
                 } label: {
                     HStack(alignment: .top, spacing: 8) {
                         RoundedRectangle(cornerRadius: 3)
@@ -73,8 +76,17 @@ struct InspectorPanel: View {
                         }
                         Spacer(minLength: 0)
                     }
+                    .padding(5)
+                    .contentShape(Rectangle())
+                    .background(
+                        model.projection == projection
+                            ? Color(red: 0.063, green: 0.725, blue: 0.506).opacity(0.08)
+                            : Color.clear
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
                 }
                 .buttonStyle(.plain)
+                .disabled(model.isProcessing)
             }
         }
     }
@@ -98,6 +110,10 @@ struct InspectorPanel: View {
     private var outputSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle(text: "输出格式")
+            Text("当前导出为快速预览质量（8 位），不是原尺寸 RAW 成片")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 5) {
                 ForEach(PanoramaOutputFormat.allCases) { format in
                     Button(format.title) { model.outputFormat = format }
@@ -107,4 +123,3 @@ struct InspectorPanel: View {
         }
     }
 }
-
