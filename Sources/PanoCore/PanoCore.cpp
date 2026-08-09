@@ -3,6 +3,7 @@
 #include <libraw/libraw.h>
 #include <opencv2/core.hpp>
 #include <opencv2/core/ocl.hpp>
+#include <opencv2/calib3d.hpp>
 #include <opencv2/geometry/2d.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -15,16 +16,55 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace {
+
+class CancelledError final : public std::runtime_error {
+public:
+    CancelledError() : std::runtime_error("Operation cancelled") {}
+};
+
+struct ProgressReporter {
+    PFProgressCallback progress_callback = nullptr;
+    PFCancelCallback cancel_callback = nullptr;
+    void *context = nullptr;
+
+    void update(double progress, const std::string &stage) const {
+        if (cancel_callback != nullptr && cancel_callback(context) != 0) {
+            throw CancelledError();
+        }
+        if (progress_callback != nullptr) {
+            progress_callback(std::clamp(progress, 0.0, 1.0), stage.c_str(), context);
+        }
+    }
+};
+
+struct SourceFrame {
+    std::string path;
+    cv::Mat proxy;
+    cv::Size full_size;
+};
+
+struct CameraAnalysisCache {
+    std::vector<std::string> selected_paths;
+    std::vector<std::string> active_paths;
+    std::vector<cv::detail::CameraParams> cameras;
+    double work_scale = 1.0;
+};
+
+std::mutex camera_cache_mutex;
+std::unique_ptr<CameraAnalysisCache> camera_cache;
 
 void set_error(char *buffer, size_t capacity, const std::string &message) {
     if (buffer == nullptr || capacity == 0) {
@@ -94,7 +134,7 @@ cv::Mat decode_raw(const std::string &path, bool half_size) {
     return bgr.clone();
 }
 
-cv::Mat decode_image(const std::string &path, bool proxy) {
+cv::Mat decode_image_preserve(const std::string &path, bool proxy) {
     cv::Mat image;
     if (is_raw_extension(path)) {
         image = decode_raw(path, proxy);
@@ -110,6 +150,12 @@ cv::Mat decode_image(const std::string &path, bool proxy) {
         }
     }
 
+    return image;
+}
+
+cv::Mat to_eight_bit(const cv::Mat &source) {
+    cv::Mat image = source;
+
     if (image.depth() == CV_16U) {
         cv::Mat eight_bit;
         image.convertTo(eight_bit, CV_8U, 1.0 / 257.0);
@@ -122,6 +168,10 @@ cv::Mat decode_image(const std::string &path, bool proxy) {
         image.convertTo(image, CV_8U, scale, -minimum * scale);
     }
     return image;
+}
+
+cv::Mat decode_image(const std::string &path, bool proxy) {
+    return to_eight_bit(decode_image_preserve(path, proxy));
 }
 
 void limit_longest_edge(cv::Mat &image, int maximum_edge) {
@@ -191,6 +241,35 @@ std::vector<cv::Mat> select_sequence_keyframes(
             }
         }
         selected.push_back(images[best_index]);
+    }
+    return selected;
+}
+
+std::vector<size_t> select_sequence_keyframe_indices(
+    const std::vector<SourceFrame> &frames,
+    size_t maximum_count
+) {
+    std::vector<size_t> selected;
+    if (frames.size() <= maximum_count || maximum_count < 2) {
+        selected.resize(frames.size());
+        std::iota(selected.begin(), selected.end(), 0);
+        return selected;
+    }
+
+    selected.reserve(maximum_count);
+    for (size_t group = 0; group < maximum_count; ++group) {
+        const size_t begin = group * frames.size() / maximum_count;
+        const size_t end = std::max(begin + 1, (group + 1) * frames.size() / maximum_count);
+        size_t best_index = begin;
+        double best_score = -1.0;
+        for (size_t index = begin; index < std::min(end, frames.size()); ++index) {
+            const double score = global_sharpness_score(frames[index].proxy);
+            if (score > best_score) {
+                best_score = score;
+                best_index = index;
+            }
+        }
+        selected.push_back(best_index);
     }
     return selected;
 }
@@ -296,9 +375,9 @@ public:
             bottom = std::max(bottom, corners[index].y + sources[index].rows);
         }
 
-        cv::Mat best_score(bottom - top, right - left, CV_32F,
-                           cv::Scalar(-std::numeric_limits<float>::infinity()));
-        cv::Mat owner(bottom - top, right - left, CV_32S, cv::Scalar(-1));
+        cv::Mat best_score(bottom - top, right - left, CV_32F, cv::Scalar(0));
+        std::vector<cv::Mat> quality_maps;
+        quality_maps.reserve(sources.size());
 
         for (size_t index = 0; index < sources.size(); ++index) {
             cv::Mat source = sources[index].getMat(cv::ACCESS_READ);
@@ -310,6 +389,7 @@ public:
             }
             cv::Mat mask = masks[index].getMat(cv::ACCESS_READ);
             cv::Mat quality = local_quality_map(source8, mask);
+            quality_maps.push_back(quality);
             const int offset_x = corners[index].x - left;
             const int offset_y = corners[index].y - top;
 
@@ -317,11 +397,9 @@ public:
                 const unsigned char *mask_row = mask.ptr<unsigned char>(y);
                 const float *quality_row = quality.ptr<float>(y);
                 float *score_row = best_score.ptr<float>(y + offset_y) + offset_x;
-                int *owner_row = owner.ptr<int>(y + offset_y) + offset_x;
                 for (int x = 0; x < source.cols; ++x) {
-                    if (mask_row[x] != 0 && quality_row[x] > score_row[x]) {
-                        score_row[x] = quality_row[x];
-                        owner_row[x] = static_cast<int>(index);
+                    if (mask_row[x] != 0) {
+                        score_row[x] = std::max(score_row[x], quality_row[x]);
                     }
                 }
             }
@@ -329,25 +407,31 @@ public:
 
         for (size_t index = 0; index < masks.size(); ++index) {
             cv::Mat original = masks[index].getMat(cv::ACCESS_READ);
-            cv::Mat selected(original.size(), CV_8U, cv::Scalar(0));
+            cv::Mat selected = original.clone();
             const int offset_x = corners[index].x - left;
             const int offset_y = corners[index].y - top;
             for (int y = 0; y < selected.rows; ++y) {
-                const int *owner_row = owner.ptr<int>(y + offset_y) + offset_x;
+                const float *best_row = best_score.ptr<float>(y + offset_y) + offset_x;
+                const float *quality_row = quality_maps[index].ptr<float>(y);
                 const unsigned char *original_row = original.ptr<unsigned char>(y);
                 unsigned char *selected_row = selected.ptr<unsigned char>(y);
                 for (int x = 0; x < selected.cols; ++x) {
-                    if (original_row[x] != 0 && owner_row[x] == static_cast<int>(index)) {
-                        selected_row[x] = 255;
+                    if (original_row[x] != 0 && best_row[x] > 0 &&
+                        quality_row[x] < best_row[x] * 0.58f) {
+                        selected_row[x] = 0;
                     }
                 }
             }
             cv::morphologyEx(selected, selected, cv::MORPH_CLOSE,
-                             cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(5, 5)));
+                             cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(9, 9)));
             cv::bitwise_and(selected, original, selected);
             cv::Mat writable_mask = masks[index].getMat(cv::ACCESS_WRITE);
             selected.copyTo(writable_mask);
         }
+
+        cv::detail::GraphCutSeamFinder(
+            cv::detail::GraphCutSeamFinderBase::COST_COLOR_GRAD
+        ).find(sources, corners, masks);
     }
 };
 
@@ -363,10 +447,537 @@ cv::Ptr<cv::WarperCreator> make_warper(PFProjection projection) {
     return cv::makePtr<cv::SphericalWarper>();
 }
 
+PFStitchOptions default_stitch_options(
+    int projection,
+    int seamless_tone,
+    int prefer_sharp_regions
+) {
+    PFStitchOptions options{};
+    options.projection = projection;
+    options.seamless_tone = seamless_tone;
+    options.prefer_sharp_regions = prefer_sharp_regions;
+    options.render_quality = PFRenderQualityPreview;
+    return options;
+}
+
+std::vector<std::string> read_manifest(const std::string &path) {
+    std::ifstream manifest(path);
+    if (!manifest) {
+        throw std::runtime_error("Unable to open input manifest");
+    }
+    std::vector<std::string> paths;
+    std::string line;
+    while (std::getline(manifest, line)) {
+        if (!line.empty()) {
+            paths.push_back(line);
+        }
+    }
+    return paths;
+}
+
+cv::Ptr<cv::Stitcher> make_configured_stitcher(const PFStitchOptions &options) {
+    cv::Ptr<cv::Stitcher> stitcher = cv::Stitcher::create(cv::Stitcher::PANORAMA);
+    stitcher->setFeaturesMatcher(
+        cv::makePtr<cv::detail::BestOf2NearestRangeMatcher>(4, false, 0.3f, 6, 6)
+    );
+    stitcher->setWarper(make_warper(static_cast<PFProjection>(options.projection)));
+    stitcher->setPanoConfidenceThresh(0.45);
+    stitcher->setWaveCorrection(true);
+    stitcher->setRegistrationResol(0.6);
+    stitcher->setSeamEstimationResol(0.15);
+    stitcher->setCompositingResol(-1.0);
+    return stitcher;
+}
+
+cv::Mat global_rotation(const PFStitchOptions &options) {
+    const double radians = CV_PI / 180.0;
+    const double yaw = options.yaw_degrees * radians;
+    const double pitch = options.pitch_degrees * radians;
+    const double roll = options.roll_degrees * radians;
+    const cv::Matx33d rotate_y(
+        std::cos(yaw), 0, std::sin(yaw),
+        0, 1, 0,
+        -std::sin(yaw), 0, std::cos(yaw)
+    );
+    const cv::Matx33d rotate_x(
+        1, 0, 0,
+        0, std::cos(pitch), -std::sin(pitch),
+        0, std::sin(pitch), std::cos(pitch)
+    );
+    const cv::Matx33d rotate_z(
+        std::cos(roll), -std::sin(roll), 0,
+        std::sin(roll), std::cos(roll), 0,
+        0, 0, 1
+    );
+    return cv::Mat(rotate_z * rotate_x * rotate_y);
+}
+
+cv::Mat adjusted_rotation(
+    const cv::detail::CameraParams &camera,
+    const cv::Mat &rotation
+) {
+    cv::Mat source;
+    camera.R.convertTo(source, CV_64F);
+    cv::Mat adjusted = rotation * source;
+    adjusted.convertTo(adjusted, CV_32F);
+    return adjusted;
+}
+
+cv::Mat scaled_camera_matrix(const cv::detail::CameraParams &camera, double aspect) {
+    cv::Mat matrix = camera.K();
+    matrix.at<double>(0, 0) *= aspect;
+    matrix.at<double>(0, 2) *= aspect;
+    matrix.at<double>(1, 1) *= aspect;
+    matrix.at<double>(1, 2) *= aspect;
+    matrix.convertTo(matrix, CV_32F);
+    return matrix;
+}
+
+double median_value(std::vector<double> values) {
+    if (values.empty()) {
+        return 1.0;
+    }
+    const size_t middle = values.size() / 2;
+    std::nth_element(values.begin(), values.begin() + middle, values.end());
+    return values[middle];
+}
+
+struct WarpPlan {
+    cv::Ptr<cv::detail::RotationWarper> warper;
+    std::vector<cv::Mat> matrices;
+    std::vector<cv::Mat> rotations;
+    std::vector<cv::Point> corners;
+    std::vector<cv::Size> sizes;
+};
+
+WarpPlan make_warp_plan(
+    const std::vector<cv::Size> &source_sizes,
+    const std::vector<cv::detail::CameraParams> &cameras,
+    const std::vector<double> &aspects,
+    const PFStitchOptions &options
+) {
+    if (source_sizes.size() != cameras.size() || cameras.size() != aspects.size()) {
+        throw std::runtime_error("Internal camera and image counts do not match");
+    }
+
+    std::vector<double> focal_scales;
+    focal_scales.reserve(cameras.size());
+    for (size_t index = 0; index < cameras.size(); ++index) {
+        focal_scales.push_back(cameras[index].focal * aspects[index]);
+    }
+
+    WarpPlan plan;
+    plan.warper = make_warper(static_cast<PFProjection>(options.projection))
+        ->create(static_cast<float>(median_value(focal_scales)));
+    plan.matrices.reserve(cameras.size());
+    plan.rotations.reserve(cameras.size());
+    plan.corners.reserve(cameras.size());
+    plan.sizes.reserve(cameras.size());
+    const cv::Mat rotation = global_rotation(options);
+
+    for (size_t index = 0; index < cameras.size(); ++index) {
+        cv::Mat matrix = scaled_camera_matrix(cameras[index], aspects[index]);
+        cv::Mat adjusted = adjusted_rotation(cameras[index], rotation);
+        const cv::Rect region = plan.warper->warpRoi(
+            source_sizes[index], matrix, adjusted
+        );
+        plan.matrices.push_back(std::move(matrix));
+        plan.rotations.push_back(std::move(adjusted));
+        plan.corners.push_back(region.tl());
+        plan.sizes.push_back(region.size());
+    }
+    return plan;
+}
+
+void apply_gain_map(cv::Mat &image, const cv::Mat &gain_map) {
+    if (gain_map.empty()) {
+        return;
+    }
+    std::vector<cv::Mat> image_channels;
+    std::vector<cv::Mat> gain_channels;
+    cv::split(image, image_channels);
+    cv::split(gain_map, gain_channels);
+    if (gain_channels.empty()) {
+        return;
+    }
+
+    for (size_t channel = 0; channel < image_channels.size(); ++channel) {
+        cv::Mat resized_gain;
+        const cv::Mat &source_gain = gain_channels[std::min(channel, gain_channels.size() - 1)];
+        cv::resize(source_gain, resized_gain, image.size(), 0, 0, cv::INTER_LINEAR);
+        resized_gain.convertTo(resized_gain, CV_32F);
+        cv::Mat values;
+        image_channels[channel].convertTo(values, CV_32F);
+        cv::multiply(values, resized_gain, values);
+        values.convertTo(image_channels[channel], image.depth());
+    }
+    cv::merge(image_channels, image);
+}
+
+void crop_by_percent(cv::Mat &image, double percent) {
+    const double safe_percent = std::clamp(percent, 0.0, 40.0) / 100.0;
+    const int horizontal = static_cast<int>(image.cols * safe_percent);
+    const int vertical = static_cast<int>(image.rows * safe_percent);
+    const cv::Rect crop(
+        horizontal,
+        vertical,
+        image.cols - horizontal * 2,
+        image.rows - vertical * 2
+    );
+    if (crop.width > 0 && crop.height > 0) {
+        image = image(crop).clone();
+    }
+}
+
+void normalize_global_exposure_any_depth(cv::Mat &panorama) {
+    if (panorama.depth() == CV_8U) {
+        normalize_global_exposure(panorama);
+        return;
+    }
+    cv::Mat preview;
+    panorama.convertTo(preview, CV_8U, 1.0 / 257.0);
+    cv::Mat normalized = preview.clone();
+    normalize_global_exposure(normalized);
+    cv::Mat gray_before;
+    cv::Mat gray_after;
+    cv::cvtColor(preview, gray_before, cv::COLOR_BGR2GRAY);
+    cv::cvtColor(normalized, gray_after, cv::COLOR_BGR2GRAY);
+    const double before = cv::mean(gray_before, gray_before > 0)[0];
+    const double after = cv::mean(gray_after, gray_after > 0)[0];
+    if (before > 0 && after > 0) {
+        panorama.convertTo(panorama, panorama.type(), after / before);
+    }
+}
+
+void write_panorama(const std::string &path, const cv::Mat &panorama, bool original_quality) {
+    const std::string extension = lowercase_extension(path);
+    if (extension == ".jpg" || extension == ".jpeg") {
+        cv::Mat output = panorama;
+        if (output.depth() == CV_16U) {
+            output.convertTo(output, CV_8U, 1.0 / 257.0);
+        }
+        if (!cv::imwrite(path, output, {cv::IMWRITE_JPEG_QUALITY, original_quality ? 96 : 92})) {
+            throw std::runtime_error("Failed to write JPEG output");
+        }
+        return;
+    }
+    if (extension == ".png") {
+        if (!cv::imwrite(path, panorama, {cv::IMWRITE_PNG_COMPRESSION, 3})) {
+            throw std::runtime_error("Failed to write PNG output");
+        }
+        return;
+    }
+    if (extension == ".tif" || extension == ".tiff") {
+        if (!cv::imwrite(path, panorama, {cv::IMWRITE_TIFF_COMPRESSION, 5})) {
+            throw std::runtime_error("Failed to write TIFF output");
+        }
+        return;
+    }
+    throw std::runtime_error("Unsupported panorama output extension: " + extension);
+}
+
+int stitch_paths_advanced(
+    const std::vector<std::string> &input_paths,
+    const std::string &output_path,
+    const PFStitchOptions &options,
+    PFRenderInfo *render_info,
+    const ProgressReporter &reporter
+) {
+    if (input_paths.size() < 2) {
+        throw std::runtime_error("At least two input images are required");
+    }
+    cv::ocl::setUseOpenCL(false);
+    reporter.update(0.01, "正在解码代理图");
+
+    std::vector<SourceFrame> frames;
+    frames.reserve(input_paths.size());
+    for (size_t index = 0; index < input_paths.size(); ++index) {
+        cv::Mat proxy = decode_image(input_paths[index], true);
+        const cv::Size decoded_size = proxy.size();
+        const cv::Size full_size = is_raw_extension(input_paths[index])
+            ? cv::Size(decoded_size.width * 2, decoded_size.height * 2)
+            : decoded_size;
+        limit_longest_edge(proxy, 2200);
+        frames.push_back({input_paths[index], std::move(proxy), full_size});
+        reporter.update(
+            0.02 + 0.20 * static_cast<double>(index + 1) / input_paths.size(),
+            "正在解码代理图"
+        );
+    }
+
+    const std::vector<size_t> selected_indices = select_sequence_keyframe_indices(frames, 16);
+    std::vector<SourceFrame> selected;
+    std::vector<cv::Mat> selected_proxies;
+    selected.reserve(selected_indices.size());
+    selected_proxies.reserve(selected_indices.size());
+    for (size_t index : selected_indices) {
+        selected.push_back(frames[index]);
+        selected_proxies.push_back(frames[index].proxy);
+    }
+    frames.clear();
+
+    std::vector<std::string> selected_paths;
+    selected_paths.reserve(selected.size());
+    for (const SourceFrame &frame : selected) {
+        selected_paths.push_back(frame.path);
+    }
+    std::vector<SourceFrame> active;
+    std::vector<cv::detail::CameraParams> cameras;
+    double work_scale = 1.0;
+    bool reused_camera_cache = false;
+    {
+        std::lock_guard<std::mutex> lock(camera_cache_mutex);
+        if (camera_cache != nullptr && camera_cache->selected_paths == selected_paths) {
+            cameras = camera_cache->cameras;
+            work_scale = camera_cache->work_scale;
+            active.reserve(camera_cache->active_paths.size());
+            for (const std::string &path : camera_cache->active_paths) {
+                const auto match = std::find_if(
+                    selected.begin(), selected.end(),
+                    [&path](const SourceFrame &frame) { return frame.path == path; }
+                );
+                if (match == selected.end()) {
+                    active.clear();
+                    break;
+                }
+                active.push_back(*match);
+            }
+            reused_camera_cache = active.size() == cameras.size() && cameras.size() >= 2;
+        }
+    }
+
+    if (reused_camera_cache) {
+        reporter.update(0.38, "正在复用预览相机参数");
+    } else {
+        reporter.update(0.24, "正在匹配重叠区域");
+        cv::Ptr<cv::Stitcher> stitcher = make_configured_stitcher(options);
+        const cv::Stitcher::Status estimate_status = stitcher->estimateTransform(selected_proxies);
+        if (estimate_status != cv::Stitcher::OK) {
+            throw std::runtime_error(
+                "Camera estimation failed with OpenCV status " + std::to_string(estimate_status)
+            );
+        }
+
+        const std::vector<int> component = stitcher->component();
+        cameras = stitcher->cameras();
+        if (component.size() != cameras.size() || cameras.size() < 2) {
+            throw std::runtime_error("Not enough consistently matched images for panorama rendering");
+        }
+        active.clear();
+        active.reserve(component.size());
+        for (int source_index : component) {
+            if (source_index < 0 || static_cast<size_t>(source_index) >= selected.size()) {
+                throw std::runtime_error("Invalid image component returned by camera estimator");
+            }
+            active.push_back(selected[static_cast<size_t>(source_index)]);
+        }
+        work_scale = stitcher->workScale();
+
+        auto updated_cache = std::make_unique<CameraAnalysisCache>();
+        updated_cache->selected_paths = selected_paths;
+        updated_cache->cameras = cameras;
+        updated_cache->work_scale = work_scale;
+        for (const SourceFrame &frame : active) {
+            updated_cache->active_paths.push_back(frame.path);
+        }
+        std::lock_guard<std::mutex> lock(camera_cache_mutex);
+        camera_cache = std::move(updated_cache);
+    }
+
+    reporter.update(0.40, "正在计算曝光与清晰接缝");
+    const double safe_work_scale = work_scale > 0 ? work_scale : 1.0;
+    std::vector<cv::Mat> seam_sources;
+    std::vector<cv::Size> seam_sizes;
+    std::vector<double> seam_aspects;
+    seam_sources.reserve(active.size());
+    seam_sizes.reserve(active.size());
+    seam_aspects.reserve(active.size());
+    for (const SourceFrame &frame : active) {
+        cv::Mat seam_source = frame.proxy;
+        limit_longest_edge(seam_source, 720);
+        const double x_scale = static_cast<double>(seam_source.cols) / frame.proxy.cols;
+        const double y_scale = static_cast<double>(seam_source.rows) / frame.proxy.rows;
+        seam_aspects.push_back((x_scale + y_scale) * 0.5 / safe_work_scale);
+        seam_sizes.push_back(seam_source.size());
+        seam_sources.push_back(std::move(seam_source));
+    }
+    WarpPlan seam_plan = make_warp_plan(seam_sizes, cameras, seam_aspects, options);
+
+    std::vector<cv::UMat> seam_images;
+    std::vector<cv::UMat> seam_images_float;
+    std::vector<cv::UMat> seam_masks;
+    seam_images.reserve(active.size());
+    seam_images_float.reserve(active.size());
+    seam_masks.reserve(active.size());
+    for (size_t index = 0; index < active.size(); ++index) {
+        cv::UMat warped;
+        cv::UMat mask(seam_sources[index].size(), CV_8U, cv::Scalar(255));
+        cv::UMat warped_mask;
+        seam_plan.corners[index] = seam_plan.warper->warp(
+            seam_sources[index],
+            seam_plan.matrices[index],
+            seam_plan.rotations[index],
+            cv::INTER_LINEAR,
+            cv::BORDER_REFLECT,
+            warped
+        );
+        seam_plan.warper->warp(
+            mask,
+            seam_plan.matrices[index],
+            seam_plan.rotations[index],
+            cv::INTER_NEAREST,
+            cv::BORDER_CONSTANT,
+            warped_mask
+        );
+        seam_plan.sizes[index] = warped.size();
+        cv::UMat warped_float;
+        warped.convertTo(warped_float, CV_32F);
+        seam_images.push_back(std::move(warped));
+        seam_images_float.push_back(std::move(warped_float));
+        seam_masks.push_back(std::move(warped_mask));
+    }
+
+    std::vector<cv::Mat> gain_maps(active.size());
+    if (options.seamless_tone != 0) {
+        std::vector<std::pair<cv::UMat, unsigned char>> masks_with_values;
+        masks_with_values.reserve(seam_masks.size());
+        for (const cv::UMat &mask : seam_masks) {
+            masks_with_values.emplace_back(mask, 255);
+        }
+        cv::detail::BlocksChannelsCompensator compensator(96, 96, 3);
+        compensator.setNrGainsFilteringIterations(4);
+        compensator.setSimilarityThreshold(0.8);
+        compensator.feed(seam_plan.corners, seam_images, masks_with_values);
+        compensator.getMatGains(gain_maps);
+    }
+
+    if (options.prefer_sharp_regions != 0) {
+        SharpnessSeamFinder().find(seam_images_float, seam_plan.corners, seam_masks);
+    } else {
+        cv::detail::GraphCutSeamFinder(
+            cv::detail::GraphCutSeamFinderBase::COST_COLOR_GRAD
+        ).find(seam_images_float, seam_plan.corners, seam_masks);
+    }
+    seam_images.clear();
+    seam_images_float.clear();
+
+    const bool original_quality = options.render_quality == PFRenderQualityOriginal;
+    std::vector<cv::Size> target_sizes;
+    std::vector<double> target_aspects;
+    target_sizes.reserve(active.size());
+    target_aspects.reserve(active.size());
+    for (const SourceFrame &frame : active) {
+        if (original_quality) {
+            target_sizes.push_back(frame.full_size);
+            const double x_scale = static_cast<double>(frame.full_size.width) / frame.proxy.cols;
+            const double y_scale = static_cast<double>(frame.full_size.height) / frame.proxy.rows;
+            target_aspects.push_back((x_scale + y_scale) * 0.5 / safe_work_scale);
+        } else {
+            target_sizes.push_back(frame.proxy.size());
+            target_aspects.push_back(1.0 / safe_work_scale);
+        }
+    }
+    WarpPlan target_plan = make_warp_plan(target_sizes, cameras, target_aspects, options);
+    cv::Ptr<cv::detail::Blender> blender =
+        cv::makePtr<cv::detail::MultiBandBlender>(false, original_quality ? 6 : 8, CV_32F);
+    blender->prepare(target_plan.corners, target_plan.sizes);
+
+    reporter.update(0.52, original_quality ? "正在按原尺寸渲染" : "正在融合预览图");
+    for (size_t index = 0; index < active.size(); ++index) {
+        reporter.update(
+            0.52 + 0.38 * static_cast<double>(index) / active.size(),
+            original_quality ? "正在按原尺寸渲染" : "正在融合预览图"
+        );
+        cv::Mat source = original_quality
+            ? decode_image_preserve(active[index].path, false)
+            : active[index].proxy;
+        if (original_quality && source.depth() != CV_16U) {
+            cv::Mat sixteen_bit;
+            source.convertTo(sixteen_bit, CV_16U, source.depth() == CV_8U ? 257.0 : 1.0);
+            source = std::move(sixteen_bit);
+        }
+
+        cv::Mat warped;
+        cv::Mat source_mask(source.size(), CV_8U, cv::Scalar(255));
+        cv::Mat warped_mask;
+        target_plan.corners[index] = target_plan.warper->warp(
+            source,
+            target_plan.matrices[index],
+            target_plan.rotations[index],
+            cv::INTER_LINEAR,
+            cv::BORDER_REFLECT,
+            warped
+        );
+        target_plan.warper->warp(
+            source_mask,
+            target_plan.matrices[index],
+            target_plan.rotations[index],
+            cv::INTER_NEAREST,
+            cv::BORDER_CONSTANT,
+            warped_mask
+        );
+        if (options.seamless_tone != 0 && index < gain_maps.size()) {
+            apply_gain_map(warped, gain_maps[index]);
+        }
+        cv::Mat expanded_seam;
+        cv::dilate(
+            seam_masks[index].getMat(cv::ACCESS_READ),
+            expanded_seam,
+            cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(5, 5))
+        );
+        cv::Mat resized_seam;
+        cv::resize(
+            expanded_seam,
+            resized_seam,
+            warped_mask.size(),
+            0,
+            0,
+            cv::INTER_NEAREST
+        );
+        cv::bitwise_and(warped_mask, resized_seam, warped_mask);
+
+        cv::Mat signed_image;
+        warped.convertTo(
+            signed_image,
+            CV_16S,
+            original_quality ? 0.5 : 1.0
+        );
+        blender->feed(signed_image, warped_mask, target_plan.corners[index]);
+    }
+
+    reporter.update(0.92, "正在生成最终画布");
+    cv::Mat blended;
+    cv::Mat blended_mask;
+    blender->blend(blended, blended_mask);
+    cv::Mat panorama;
+    blended.convertTo(
+        panorama,
+        original_quality ? CV_16U : CV_8U,
+        original_quality ? 2.0 : 1.0
+    );
+    if (options.seamless_tone != 0) {
+        normalize_global_exposure_any_depth(panorama);
+    }
+    crop_black_borders(panorama);
+    crop_by_percent(panorama, options.crop_percent);
+    write_panorama(output_path, panorama, original_quality);
+
+    if (render_info != nullptr) {
+        render_info->width = panorama.cols;
+        render_info->height = panorama.rows;
+        const std::string extension = lowercase_extension(output_path);
+        render_info->bits_per_channel =
+            panorama.depth() == CV_16U && extension != ".jpg" && extension != ".jpeg" ? 16 : 8;
+        render_info->selected_image_count = static_cast<int>(active.size());
+    }
+    reporter.update(1.0, "渲染完成");
+    return 0;
+}
+
 }  // namespace
 
 extern "C" const char *pf_core_version(void) {
-    return "0.1.0";
+    return "0.2.0";
 }
 
 extern "C" int pf_probe_image(
@@ -382,17 +993,17 @@ extern "C" int pf_probe_image(
     std::memset(info, 0, sizeof(PFImageInfo));
     try {
         if (is_raw_extension(path)) {
-            LibRaw processor;
-            const int result = processor.open_file(path);
+            auto processor = std::make_unique<LibRaw>();
+            const int result = processor->open_file(path);
             if (result != LIBRAW_SUCCESS) {
                 throw std::runtime_error(libraw_strerror(result));
             }
-            info->width = static_cast<int>(processor.imgdata.sizes.width);
-            info->height = static_cast<int>(processor.imgdata.sizes.height);
+            info->width = static_cast<int>(processor->imgdata.sizes.width);
+            info->height = static_cast<int>(processor->imgdata.sizes.height);
             info->is_raw = 1;
-            info->bits_per_channel = static_cast<int>(processor.imgdata.color.maximum > 4095 ? 14 : 12);
-            std::strncpy(info->make, processor.imgdata.idata.make, sizeof(info->make) - 1);
-            std::strncpy(info->model, processor.imgdata.idata.model, sizeof(info->model) - 1);
+            info->bits_per_channel = static_cast<int>(processor->imgdata.color.maximum > 4095 ? 14 : 12);
+            std::strncpy(info->make, processor->imgdata.idata.make, sizeof(info->make) - 1);
+            std::strncpy(info->model, processor->imgdata.idata.model, sizeof(info->model) - 1);
         } else {
             cv::Mat image = cv::imread(path, cv::IMREAD_UNCHANGED);
             if (image.empty()) {
@@ -570,4 +1181,92 @@ extern "C" int pf_stitch_manifest(
         error,
         error_capacity
     );
+}
+
+extern "C" int pf_stitch_manifest_ex(
+    const char *manifest_path,
+    const char *output_path,
+    const PFStitchOptions *options,
+    PFRenderInfo *render_info,
+    PFProgressCallback progress_callback,
+    PFCancelCallback cancel_callback,
+    void *callback_context,
+    char *error,
+    size_t error_capacity
+) {
+    if (manifest_path == nullptr || output_path == nullptr || options == nullptr) {
+        set_error(error, error_capacity, "Manifest, output path, and options are required");
+        return 1;
+    }
+    if (render_info != nullptr) {
+        std::memset(render_info, 0, sizeof(PFRenderInfo));
+    }
+
+    try {
+        const std::vector<std::string> paths = read_manifest(manifest_path);
+        return stitch_paths_advanced(
+            paths,
+            output_path,
+            *options,
+            render_info,
+            {progress_callback, cancel_callback, callback_context}
+        );
+    } catch (const CancelledError &exception) {
+        set_error(error, error_capacity, exception.what());
+        return 4;
+    } catch (const cv::Exception &exception) {
+        set_error(error, error_capacity, exception.what());
+        return 3;
+    } catch (const std::exception &exception) {
+        set_error(error, error_capacity, exception.what());
+        return 2;
+    }
+}
+
+extern "C" int pf_stitch_files_ex(
+    const char *const *input_paths,
+    size_t input_count,
+    const char *output_path,
+    const PFStitchOptions *options,
+    PFRenderInfo *render_info,
+    PFProgressCallback progress_callback,
+    PFCancelCallback cancel_callback,
+    void *callback_context,
+    char *error,
+    size_t error_capacity
+) {
+    if (input_paths == nullptr || input_count < 2 || output_path == nullptr || options == nullptr) {
+        set_error(error, error_capacity, "Input paths, output path, and options are required");
+        return 1;
+    }
+    if (render_info != nullptr) {
+        std::memset(render_info, 0, sizeof(PFRenderInfo));
+    }
+
+    try {
+        std::vector<std::string> paths;
+        paths.reserve(input_count);
+        for (size_t index = 0; index < input_count; ++index) {
+            if (input_paths[index] == nullptr) {
+                throw std::runtime_error("An input image path is null");
+            }
+            paths.emplace_back(input_paths[index]);
+        }
+        return stitch_paths_advanced(
+            paths,
+            output_path,
+            *options,
+            render_info,
+            {progress_callback, cancel_callback, callback_context}
+        );
+    } catch (const CancelledError &exception) {
+        set_error(error, error_capacity, exception.what());
+        return 4;
+    } catch (const cv::Exception &exception) {
+        set_error(error, error_capacity, exception.what());
+        return 3;
+    } catch (const std::exception &exception) {
+        set_error(error, error_capacity, exception.what());
+        return 2;
+    }
 }

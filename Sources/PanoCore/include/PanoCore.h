@@ -22,6 +22,37 @@ typedef struct PFImageInfo {
     char model[64];
 } PFImageInfo;
 
+typedef enum PFRenderQuality {
+    PFRenderQualityPreview = 0,
+    PFRenderQualityOriginal = 1
+} PFRenderQuality;
+
+typedef struct PFStitchOptions {
+    int projection;
+    int seamless_tone;
+    int prefer_sharp_regions;
+    int render_quality;
+    double yaw_degrees;
+    double pitch_degrees;
+    double roll_degrees;
+    double crop_percent;
+} PFStitchOptions;
+
+typedef struct PFRenderInfo {
+    int width;
+    int height;
+    int bits_per_channel;
+    int selected_image_count;
+} PFRenderInfo;
+
+typedef void (*PFProgressCallback)(
+    double progress,
+    const char *stage,
+    void *context
+);
+
+typedef int (*PFCancelCallback)(void *context);
+
 const char *pf_core_version(void);
 
 int pf_probe_image(
@@ -56,6 +87,31 @@ int pf_stitch_manifest(
     int projection,
     int seamless_tone,
     int prefer_sharp_regions,
+    char *error,
+    size_t error_capacity
+);
+
+int pf_stitch_manifest_ex(
+    const char *manifest_path,
+    const char *output_path,
+    const PFStitchOptions *options,
+    PFRenderInfo *render_info,
+    PFProgressCallback progress_callback,
+    PFCancelCallback cancel_callback,
+    void *callback_context,
+    char *error,
+    size_t error_capacity
+);
+
+int pf_stitch_files_ex(
+    const char *const *input_paths,
+    size_t input_count,
+    const char *output_path,
+    const PFStitchOptions *options,
+    PFRenderInfo *render_info,
+    PFProgressCallback progress_callback,
+    PFCancelCallback cancel_callback,
+    void *callback_context,
     char *error,
     size_t error_capacity
 );

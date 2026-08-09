@@ -5,8 +5,28 @@
 #include <thread>
 #include <vector>
 
+namespace {
+
+void print_progress(double progress, const char *stage, void *) {
+    std::cout << static_cast<int>(progress * 100) << "% " << (stage ? stage : "") << "\n";
+}
+
+struct CancellationState {
+    int progress_calls = 0;
+};
+
+void count_progress(double, const char *, void *context) {
+    static_cast<CancellationState *>(context)->progress_calls += 1;
+}
+
+int cancel_after_progress(void *context) {
+    return static_cast<CancellationState *>(context)->progress_calls >= 3 ? 1 : 0;
+}
+
+}  // namespace
+
 int main(int argc, char **argv) {
-    if (std::strcmp(pf_core_version(), "0.1.0") != 0) {
+    if (std::strcmp(pf_core_version(), "0.2.0") != 0) {
         std::cerr << "Unexpected PanoCore version\n";
         return 1;
     }
@@ -38,6 +58,51 @@ int main(int argc, char **argv) {
             return 1;
         }
         std::cout << "Wrote preview to " << argv[3] << "\n";
+        return 0;
+    }
+
+    if (argc >= 4 && (
+        std::strcmp(argv[1], "--advanced-preview") == 0 ||
+        std::strcmp(argv[1], "--advanced-original") == 0 ||
+        std::strcmp(argv[1], "--advanced-cancel") == 0
+    )) {
+        std::memset(error, 0, sizeof(error));
+        const bool original = std::strcmp(argv[1], "--advanced-original") == 0;
+        PFStitchOptions options{};
+        options.projection = PFProjectionCylindrical;
+        options.seamless_tone = 1;
+        options.prefer_sharp_regions = 1;
+        options.render_quality = original ? PFRenderQualityOriginal : PFRenderQualityPreview;
+        PFRenderInfo info{};
+        const bool should_cancel = std::strcmp(argv[1], "--advanced-cancel") == 0;
+        CancellationState cancellation_state;
+        std::vector<const char *> inputs;
+        for (int index = 3; index < argc; ++index) {
+            inputs.push_back(argv[index]);
+        }
+        const int stitch_result = pf_stitch_files_ex(
+            inputs.data(),
+            inputs.size(),
+            argv[2],
+            &options,
+            &info,
+            should_cancel ? &count_progress : &print_progress,
+            should_cancel ? &cancel_after_progress : nullptr,
+            should_cancel ? &cancellation_state : nullptr,
+            error,
+            sizeof(error)
+        );
+        if (should_cancel && stitch_result == 4) {
+            std::cout << "Cancellation smoke test passed\n";
+            return 0;
+        }
+        if (stitch_result != 0) {
+            std::cerr << "Advanced stitch failed: " << error << "\n";
+            return 1;
+        }
+        std::cout << "Wrote " << info.width << "x" << info.height << " at "
+                  << info.bits_per_channel << " bits from " << info.selected_image_count
+                  << " selected images\n";
         return 0;
     }
 
