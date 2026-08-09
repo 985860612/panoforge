@@ -16,6 +16,7 @@ final class WorkspaceModel: ObservableObject {
     @Published var cropPercent = 0.0
     @Published var panoramaURL: URL?
     @Published var panoramaInfo: PanoramaRenderResult?
+    @Published private(set) var isGeometryPreviewDirty = false
     @Published var isProcessing = false
     @Published var isExporting = false
     @Published var progress = 0.0
@@ -24,9 +25,20 @@ final class WorkspaceModel: ObservableObject {
 
     private let engine = PanoEngine()
     private var processingTask: Task<Void, Never>?
+    private var renderedYawDegrees = 0.0
+    private var renderedPitchDegrees = 0.0
+    private var renderedRollDegrees = 0.0
+    private var renderedCropPercent = 0.0
 
     var canStitch: Bool { photos.count >= 2 && !isProcessing }
-    var canExport: Bool { panoramaURL != nil && !isProcessing }
+    var canExport: Bool {
+        panoramaURL != nil && !isProcessing &&
+            (renderQuality == .original || !isGeometryPreviewDirty)
+    }
+    var previewYawDelta: Double { yawDegrees - renderedYawDegrees }
+    var previewPitchDelta: Double { pitchDegrees - renderedPitchDegrees }
+    var previewRollDelta: Double { rollDegrees - renderedRollDegrees }
+    var previewCropDelta: Double { cropPercent - renderedCropPercent }
 
     var panoramaDescription: String? {
         guard let panoramaInfo else { return nil }
@@ -83,6 +95,11 @@ final class WorkspaceModel: ObservableObject {
                 }
                 panoramaURL = result.url
                 panoramaInfo = result
+                renderedYawDegrees = request.yawDegrees
+                renderedPitchDegrees = request.pitchDegrees
+                renderedRollDegrees = request.rollDegrees
+                renderedCropPercent = request.cropPercent
+                isGeometryPreviewDirty = false
                 statusText = "预览完成；调整参数后可重新生成，或导出原始画质"
             } catch PanoEngineError.cancelled {
                 statusText = "操作已取消"
@@ -157,7 +174,8 @@ final class WorkspaceModel: ObservableObject {
 
     func markGeometryChanged() {
         if panoramaURL != nil {
-            statusText = "几何参数已修改，生成预览后查看准确结果"
+            isGeometryPreviewDirty = true
+            statusText = "正在显示几何草图；重新生成预览后获得准确结果"
         }
     }
 
@@ -197,6 +215,11 @@ final class WorkspaceModel: ObservableObject {
     private func clearPanorama() {
         panoramaURL = nil
         panoramaInfo = nil
+        isGeometryPreviewDirty = false
+        renderedYawDegrees = 0
+        renderedPitchDegrees = 0
+        renderedRollDegrees = 0
+        renderedCropPercent = 0
     }
 
     private func exportPreview(to destination: URL) {

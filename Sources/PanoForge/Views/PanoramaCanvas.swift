@@ -14,8 +14,30 @@ struct PanoramaCanvas: View {
                     url: url,
                     zoom: $zoom,
                     resetToken: resetToken,
+                    yawDegrees: model.previewYawDelta,
+                    pitchDegrees: model.previewPitchDelta,
+                    rollDegrees: model.previewRollDelta,
+                    cropPercent: model.previewCropDelta,
                     onGeometryChange: model.adjustGeometry
                 )
+
+                if model.isGeometryPreviewDirty {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Text("几何草图 · 重新生成后精确")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.82))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 5)
+                                .background(Color.black.opacity(0.58))
+                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                        }
+                        Spacer()
+                    }
+                    .padding(10)
+                    .allowsHitTesting(false)
+                }
 
                 HStack(spacing: 8) {
                     Text("\(Int(zoom * 100))%")

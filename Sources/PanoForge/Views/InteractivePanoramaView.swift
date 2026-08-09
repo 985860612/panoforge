@@ -5,6 +5,10 @@ struct InteractivePanoramaView: NSViewRepresentable {
     let url: URL
     @Binding var zoom: CGFloat
     let resetToken: Int
+    let yawDegrees: Double
+    let pitchDegrees: Double
+    let rollDegrees: Double
+    let cropPercent: Double
     let onGeometryChange: (Double, Double) -> Void
 
     func makeNSView(context: Context) -> PanoramaImageView {
@@ -18,8 +22,24 @@ struct InteractivePanoramaView: NSViewRepresentable {
             }
         }
         view.onGeometryChange = onGeometryChange
-        view.display(url: url, resetToken: resetToken)
+        view.display(
+            url: url,
+            resetToken: resetToken,
+            geometry: PanoramaPreviewGeometry(
+                yawDegrees: yawDegrees,
+                pitchDegrees: pitchDegrees,
+                rollDegrees: rollDegrees,
+                cropPercent: cropPercent
+            )
+        )
     }
+}
+
+private struct PanoramaPreviewGeometry: Equatable {
+    let yawDegrees: Double
+    let pitchDegrees: Double
+    let rollDegrees: Double
+    let cropPercent: Double
 }
 
 final class PanoramaImageView: NSView {
@@ -32,10 +52,16 @@ final class PanoramaImageView: NSView {
     private var translation = CGPoint.zero
     private var lastDragPoint: CGPoint?
     private var lastResetToken = 0
+    private var geometry = PanoramaPreviewGeometry(
+        yawDegrees: 0,
+        pitchDegrees: 0,
+        rollDegrees: 0,
+        cropPercent: 0
+    )
 
     override var acceptsFirstResponder: Bool { true }
 
-    func display(url: URL, resetToken: Int) {
+    fileprivate func display(url: URL, resetToken: Int, geometry: PanoramaPreviewGeometry) {
         if imageURL != url {
             imageURL = url
             image = NSImage(contentsOf: url)
@@ -44,6 +70,7 @@ final class PanoramaImageView: NSView {
             resetView()
         }
         lastResetToken = resetToken
+        self.geometry = geometry
         needsDisplay = true
     }
 
@@ -51,27 +78,50 @@ final class PanoramaImageView: NSView {
         super.draw(dirtyRect)
         guard let image, image.size.width > 0, image.size.height > 0 else { return }
 
+        let cropFraction = CGFloat(min(max(geometry.cropPercent, 0), 40)) / 100
+        let uncropScale = geometry.cropPercent < 0
+            ? CGFloat(max(0.6, 1 + geometry.cropPercent / 100))
+            : 1
+        let cropX = image.size.width * cropFraction
+        let cropY = image.size.height * cropFraction
+        let sourceRect = NSRect(
+            x: cropX,
+            y: cropY,
+            width: max(image.size.width - cropX * 2, 1),
+            height: max(image.size.height - cropY * 2, 1)
+        )
         let availableWidth = max(bounds.width - 44, 1)
         let availableHeight = max(bounds.height - 44, 1)
-        let fitScale = min(availableWidth / image.size.width, availableHeight / image.size.height)
+        let fitScale = min(availableWidth / sourceRect.width, availableHeight / sourceRect.height)
         let drawSize = NSSize(
-            width: image.size.width * fitScale * zoom,
-            height: image.size.height * fitScale * zoom
+            width: sourceRect.width * fitScale * zoom * uncropScale,
+            height: sourceRect.height * fitScale * zoom * uncropScale
+        )
+        let geometryOffset = NSPoint(
+            x: CGFloat(geometry.yawDegrees / 100) * drawSize.width,
+            y: CGFloat(geometry.pitchDegrees / 60) * drawSize.height
         )
         let origin = NSPoint(
-            x: bounds.midX - drawSize.width / 2 + translation.x,
-            y: bounds.midY - drawSize.height / 2 + translation.y
+            x: bounds.midX - drawSize.width / 2 + translation.x + geometryOffset.x,
+            y: bounds.midY - drawSize.height / 2 + translation.y + geometryOffset.y
         )
 
-        NSGraphicsContext.current?.imageInterpolation = .high
+        guard let context = NSGraphicsContext.current else { return }
+        context.saveGraphicsState()
+        let center = NSPoint(x: bounds.midX, y: bounds.midY)
+        context.cgContext.translateBy(x: center.x, y: center.y)
+        context.cgContext.rotate(by: CGFloat(geometry.rollDegrees * .pi / 180))
+        context.cgContext.translateBy(x: -center.x, y: -center.y)
+        context.imageInterpolation = .high
         image.draw(
             in: NSRect(origin: origin, size: drawSize),
-            from: .zero,
+            from: sourceRect,
             operation: .sourceOver,
             fraction: 1,
             respectFlipped: true,
             hints: nil
         )
+        context.restoreGraphicsState()
     }
 
     override func mouseDown(with event: NSEvent) {
