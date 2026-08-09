@@ -1,6 +1,6 @@
 import SwiftUI
 
-private let panoAccent = Color(red: 0.063, green: 0.725, blue: 0.506)
+let panoAccent = Color(red: 0.063, green: 0.725, blue: 0.506)
 
 struct FlatButtonStyle: ButtonStyle {
     var primary = false
@@ -78,5 +78,31 @@ struct SectionTitle: View {
             .font(.system(size: 10, weight: .semibold))
             .tracking(0.7)
             .foregroundStyle(.secondary)
+    }
+}
+
+struct GeometrySlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let suffix: String
+    let onChanged: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 11))
+                Spacer()
+                Text("\(value, specifier: "%.1f")\(suffix)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: $value, in: range, onEditingChanged: { editing in
+                if !editing { onChanged() }
+            })
+            .controlSize(.small)
+            .tint(panoAccent)
+        }
     }
 }

@@ -5,6 +5,7 @@ struct InteractivePanoramaView: NSViewRepresentable {
     let url: URL
     @Binding var zoom: CGFloat
     let resetToken: Int
+    let onGeometryChange: (Double, Double) -> Void
 
     func makeNSView(context: Context) -> PanoramaImageView {
         PanoramaImageView()
@@ -16,12 +17,14 @@ struct InteractivePanoramaView: NSViewRepresentable {
                 zoom = value
             }
         }
+        view.onGeometryChange = onGeometryChange
         view.display(url: url, resetToken: resetToken)
     }
 }
 
 final class PanoramaImageView: NSView {
     var onZoomChange: ((CGFloat) -> Void)?
+    var onGeometryChange: ((Double, Double) -> Void)?
 
     private var image: NSImage?
     private var imageURL: URL?
@@ -86,8 +89,14 @@ final class PanoramaImageView: NSView {
             lastDragPoint = point
             return
         }
-        translation.x += point.x - previous.x
-        translation.y += point.y - previous.y
+        let deltaX = point.x - previous.x
+        let deltaY = point.y - previous.y
+        if event.modifierFlags.contains(.command) {
+            onGeometryChange?(Double(deltaX) * 0.08, Double(deltaY) * 0.08)
+        } else {
+            translation.x += deltaX
+            translation.y += deltaY
+        }
         lastDragPoint = point
         needsDisplay = true
     }
