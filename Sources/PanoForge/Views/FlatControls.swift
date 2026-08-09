@@ -24,10 +24,12 @@ struct FlatCheckRow: View {
     let title: String
     let detail: String
     @Binding var isOn: Bool
+    var onChanged: () -> Void = {}
 
     var body: some View {
         Button {
             isOn.toggle()
+            onChanged()
         } label: {
             HStack(alignment: .top, spacing: 9) {
                 ZStack {

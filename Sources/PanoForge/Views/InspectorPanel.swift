@@ -169,6 +169,12 @@ struct InspectorPanel: View {
             Text("正值放大中心，负值收缩中心")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
+            FlatCheckRow(
+                title: "边缘锚定",
+                detail: "固定四周画布边界，避免变形向内缩进",
+                isOn: $model.edgeAnchoring,
+                onChanged: model.markGeometryChanged
+            )
             Text("按住 Command 在预览中拖动，可调整水平与垂直视角")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
