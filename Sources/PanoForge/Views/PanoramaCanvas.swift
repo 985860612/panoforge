@@ -10,11 +10,16 @@ struct PanoramaCanvas: View {
             Color(red: 0.105, green: 0.115, blue: 0.125)
 
             if let url = model.panoramaURL {
-                InteractivePanoramaView(url: url, zoom: $zoom, resetToken: resetToken)
+                InteractivePanoramaView(
+                    url: url,
+                    zoom: $zoom,
+                    resetToken: resetToken,
+                    onGeometryChange: model.adjustGeometry
+                )
 
                 HStack(spacing: 8) {
                     Text("\(Int(zoom * 100))%")
-                    Text("拖动平移 · 滚轮缩放 · 双击复位")
+                    Text("拖动平移 · 滚轮缩放 · Command 拖动调整视角")
                         .foregroundStyle(.white.opacity(0.58))
                     Button("适合窗口") { resetToken += 1 }
                         .buttonStyle(FlatButtonStyle())

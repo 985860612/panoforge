@@ -34,6 +34,35 @@ enum PanoramaOutputFormat: String, CaseIterable, Identifiable, Sendable {
     var fileExtension: String { self == .tiff ? "tif" : rawValue == "jpeg" ? "jpg" : rawValue }
 }
 
+enum PanoramaRenderQuality: Int32, CaseIterable, Identifiable, Sendable {
+    case preview = 0
+    case original = 1
+
+    var id: Int32 { rawValue }
+
+    var title: String {
+        switch self {
+        case .preview: "快速预览"
+        case .original: "原始画质"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .preview: "代理图快速合成，适合检查构图"
+        case .original: "原尺寸 RAW 逐张渲染，TIFF/PNG 保留 16 位"
+        }
+    }
+}
+
+struct PanoramaRenderResult: Sendable {
+    let url: URL
+    let width: Int
+    let height: Int
+    let bitsPerChannel: Int
+    let selectedImageCount: Int
+}
+
 struct SourcePhoto: Identifiable, Hashable, Sendable {
     let url: URL
     var id: URL { url }
@@ -45,4 +74,3 @@ struct SourcePhoto: Identifiable, Hashable, Sendable {
     static let rawExtensions: Set<String> = ["arw", "dng", "cr2", "cr3", "nef", "raf", "rw2", "orf"]
     static let supportedExtensions: Set<String> = rawExtensions.union(["jpg", "jpeg", "png", "tif", "tiff"])
 }
-
