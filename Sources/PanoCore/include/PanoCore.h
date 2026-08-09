@@ -10,7 +10,8 @@ extern "C" {
 typedef enum PFProjection {
     PFProjectionRectilinear = 0,
     PFProjectionCylindrical = 1,
-    PFProjectionSpherical = 2
+    PFProjectionSpherical = 2,
+    PFProjectionFisheye = 3
 } PFProjection;
 
 typedef struct PFImageInfo {
@@ -36,6 +37,7 @@ typedef struct PFStitchOptions {
     double pitch_degrees;
     double roll_degrees;
     double crop_percent;
+    double fan_percent;
 } PFStitchOptions;
 
 typedef struct PFRenderInfo {

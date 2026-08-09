@@ -26,6 +26,7 @@ struct PanoRenderRequest: Sendable {
     let pitchDegrees: Double
     let rollDegrees: Double
     let cropPercent: Double
+    let fanPercent: Double
 }
 
 private final class RenderControl: @unchecked Sendable {
@@ -105,7 +106,8 @@ actor PanoEngine {
                 yaw_degrees: request.yawDegrees,
                 pitch_degrees: request.pitchDegrees,
                 roll_degrees: request.rollDegrees,
-                crop_percent: request.cropPercent
+                crop_percent: request.cropPercent,
+                fan_percent: request.fanPercent
             )
             var info = PFRenderInfo()
             var errorBuffer = [CChar](repeating: 0, count: 2048)

@@ -367,6 +367,71 @@ void crop_black_borders(cv::Mat &panorama) {
     crop_to_valid_coverage(panorama, gray > 0);
 }
 
+void apply_fan_curve(cv::Mat &panorama, cv::Mat &coverage_mask, double percent) {
+    const double strength = std::clamp(percent, -100.0, 100.0) / 100.0;
+    if (std::abs(strength) < 0.0001) {
+        return;
+    }
+    if (coverage_mask.empty() || coverage_mask.size() != panorama.size()) {
+        throw std::runtime_error("Fan deformation coverage mask does not match the panorama");
+    }
+
+    const int amplitude = std::max(
+        1,
+        static_cast<int>(std::round(std::abs(strength) * panorama.rows * 0.22))
+    );
+    const int output_height = panorama.rows + amplitude;
+    const double base_offset = strength > 0 ? amplitude : 0;
+    cv::Mat curved(output_height, panorama.cols, panorama.type(), cv::Scalar::all(0));
+    cv::Mat curved_mask(output_height, panorama.cols, CV_8U, cv::Scalar(0));
+
+    constexpr int tile_width = 384;
+    for (int left = 0; left < panorama.cols; left += tile_width) {
+        const int width = std::min(tile_width, panorama.cols - left);
+        cv::Mat map_x(output_height, width, CV_32F);
+        cv::Mat map_y(output_height, width, CV_32F);
+        for (int local_x = 0; local_x < width; ++local_x) {
+            const int source_x = left + local_x;
+            const double normalized_x = panorama.cols > 1
+                ? (2.0 * source_x / (panorama.cols - 1)) - 1.0
+                : 0.0;
+            const double shift = base_offset -
+                strength * panorama.rows * 0.22 * normalized_x * normalized_x;
+            for (int y = 0; y < output_height; ++y) {
+                map_x.at<float>(y, local_x) = static_cast<float>(source_x);
+                map_y.at<float>(y, local_x) = static_cast<float>(y - shift);
+            }
+        }
+
+        cv::Mat curved_tile;
+        cv::remap(
+            panorama,
+            curved_tile,
+            map_x,
+            map_y,
+            cv::INTER_LINEAR,
+            cv::BORDER_CONSTANT,
+            cv::Scalar::all(0)
+        );
+        curved_tile.copyTo(curved(cv::Rect(left, 0, width, output_height)));
+
+        cv::Mat mask_tile;
+        cv::remap(
+            coverage_mask,
+            mask_tile,
+            map_x,
+            map_y,
+            cv::INTER_NEAREST,
+            cv::BORDER_CONSTANT,
+            cv::Scalar(0)
+        );
+        mask_tile.copyTo(curved_mask(cv::Rect(left, 0, width, output_height)));
+    }
+
+    panorama = std::move(curved);
+    coverage_mask = std::move(curved_mask);
+}
+
 class SharpnessSeamFinder final : public cv::detail::SeamFinder {
 public:
     void find(
@@ -457,6 +522,8 @@ cv::Ptr<cv::WarperCreator> make_warper(PFProjection projection) {
             return cv::makePtr<cv::CylindricalWarper>();
         case PFProjectionSpherical:
             return cv::makePtr<cv::SphericalWarper>();
+        case PFProjectionFisheye:
+            return cv::makePtr<cv::FisheyeWarper>();
     }
     return cv::makePtr<cv::SphericalWarper>();
 }
@@ -1065,6 +1132,11 @@ int stitch_paths_advanced(
     if (options.seamless_tone != 0) {
         normalize_global_exposure_any_depth(panorama);
     }
+    if (options.projection == PFProjectionFisheye) {
+        cv::rotate(panorama, panorama, cv::ROTATE_90_CLOCKWISE);
+        cv::rotate(blended_mask, blended_mask, cv::ROTATE_90_CLOCKWISE);
+    }
+    apply_fan_curve(panorama, blended_mask, options.fan_percent);
     crop_to_valid_coverage(panorama, blended_mask);
     crop_by_percent(panorama, options.crop_percent);
     write_panorama(output_path, panorama, original_quality);
@@ -1084,7 +1156,7 @@ int stitch_paths_advanced(
 }  // namespace
 
 extern "C" const char *pf_core_version(void) {
-    return "0.2.0";
+    return "0.3.0";
 }
 
 extern "C" int pf_probe_image(

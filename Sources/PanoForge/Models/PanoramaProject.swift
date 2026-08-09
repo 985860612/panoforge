@@ -4,6 +4,7 @@ enum PanoramaProjection: Int32, CaseIterable, Identifiable, Sendable {
     case rectilinear = 0
     case cylindrical = 1
     case spherical = 2
+    case fisheye = 3
 
     var id: Int32 { rawValue }
 
@@ -12,6 +13,7 @@ enum PanoramaProjection: Int32, CaseIterable, Identifiable, Sendable {
         case .rectilinear: "平面"
         case .cylindrical: "圆柱"
         case .spherical: "球面"
+        case .fisheye: "鱼眼"
         }
     }
 
@@ -20,6 +22,7 @@ enum PanoramaProjection: Int32, CaseIterable, Identifiable, Sendable {
         case .rectilinear: "保持直线，适合建筑与窄幅全景"
         case .cylindrical: "减少两侧拉伸，适合横向宽幅"
         case .spherical: "适合多排照片和超广视角"
+        case .fisheye: "强化中心视角，适合创意超广全景"
         }
     }
 }

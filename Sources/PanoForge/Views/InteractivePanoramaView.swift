@@ -9,6 +9,7 @@ struct InteractivePanoramaView: NSViewRepresentable {
     let pitchDegrees: Double
     let rollDegrees: Double
     let cropPercent: Double
+    let fanPercent: Double
     let onGeometryChange: (Double, Double) -> Void
 
     func makeNSView(context: Context) -> PanoramaImageView {
@@ -29,7 +30,8 @@ struct InteractivePanoramaView: NSViewRepresentable {
                 yawDegrees: yawDegrees,
                 pitchDegrees: pitchDegrees,
                 rollDegrees: rollDegrees,
-                cropPercent: cropPercent
+                cropPercent: cropPercent,
+                fanPercent: fanPercent
             )
         )
     }
@@ -40,6 +42,7 @@ private struct PanoramaPreviewGeometry: Equatable {
     let pitchDegrees: Double
     let rollDegrees: Double
     let cropPercent: Double
+    let fanPercent: Double
 }
 
 final class PanoramaImageView: NSView {
@@ -56,7 +59,8 @@ final class PanoramaImageView: NSView {
         yawDegrees: 0,
         pitchDegrees: 0,
         rollDegrees: 0,
-        cropPercent: 0
+        cropPercent: 0,
+        fanPercent: 0
     )
 
     override var acceptsFirstResponder: Bool { true }
@@ -113,14 +117,48 @@ final class PanoramaImageView: NSView {
         context.cgContext.rotate(by: CGFloat(geometry.rollDegrees * .pi / 180))
         context.cgContext.translateBy(x: -center.x, y: -center.y)
         context.imageInterpolation = .high
-        image.draw(
-            in: NSRect(origin: origin, size: drawSize),
-            from: sourceRect,
-            operation: .sourceOver,
-            fraction: 1,
-            respectFlipped: true,
-            hints: nil
-        )
+        let destinationRect = NSRect(origin: origin, size: drawSize)
+        if abs(geometry.fanPercent) < 0.01 {
+            image.draw(
+                in: destinationRect,
+                from: sourceRect,
+                operation: .sourceOver,
+                fraction: 1,
+                respectFlipped: true,
+                hints: nil
+            )
+        } else {
+            NSBezierPath(rect: destinationRect).addClip()
+            let sliceCount = min(192, max(48, Int(drawSize.width / 10)))
+            let strength = CGFloat(min(max(geometry.fanPercent, -100), 100)) / 100
+            for index in 0..<sliceCount {
+                let start = CGFloat(index) / CGFloat(sliceCount)
+                let end = CGFloat(index + 1) / CGFloat(sliceCount)
+                let normalizedX = ((start + end) * 0.5 * 2) - 1
+                let verticalOffset = strength * drawSize.height * 0.22 *
+                    normalizedX * normalizedX
+                let sourceSlice = NSRect(
+                    x: sourceRect.minX + sourceRect.width * start,
+                    y: sourceRect.minY,
+                    width: sourceRect.width * (end - start),
+                    height: sourceRect.height
+                )
+                let destinationSlice = NSRect(
+                    x: destinationRect.minX + destinationRect.width * start,
+                    y: destinationRect.minY + verticalOffset,
+                    width: destinationRect.width * (end - start) + 1,
+                    height: destinationRect.height
+                )
+                image.draw(
+                    in: destinationSlice,
+                    from: sourceSlice,
+                    operation: .sourceOver,
+                    fraction: 1,
+                    respectFlipped: true,
+                    hints: nil
+                )
+            }
+        }
         context.restoreGraphicsState()
     }
 
