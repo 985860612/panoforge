@@ -18,6 +18,7 @@ struct PanoramaCanvas: View {
                     pitchDegrees: model.previewPitchDelta,
                     rollDegrees: model.previewRollDelta,
                     cropPercent: model.previewCropDelta,
+                    fanPercent: model.previewFanDelta,
                     onGeometryChange: model.adjustGeometry
                 )
 
