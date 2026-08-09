@@ -50,28 +50,28 @@ bool is_raw_extension(const std::string &path) {
 }
 
 cv::Mat decode_raw(const std::string &path, bool half_size) {
-    LibRaw processor;
-    processor.imgdata.params.use_camera_wb = 1;
-    processor.imgdata.params.use_auto_wb = 0;
-    processor.imgdata.params.no_auto_bright = 1;
-    processor.imgdata.params.output_bps = 16;
-    processor.imgdata.params.output_color = 1;
-    processor.imgdata.params.half_size = half_size ? 1 : 0;
+    auto processor = std::make_unique<LibRaw>();
+    processor->imgdata.params.use_camera_wb = 1;
+    processor->imgdata.params.use_auto_wb = 0;
+    processor->imgdata.params.no_auto_bright = 1;
+    processor->imgdata.params.output_bps = 16;
+    processor->imgdata.params.output_color = 1;
+    processor->imgdata.params.half_size = half_size ? 1 : 0;
 
-    int result = processor.open_file(path.c_str());
+    int result = processor->open_file(path.c_str());
     if (result != LIBRAW_SUCCESS) {
         throw std::runtime_error(std::string("RAW open failed: ") + libraw_strerror(result));
     }
-    result = processor.unpack();
+    result = processor->unpack();
     if (result != LIBRAW_SUCCESS) {
         throw std::runtime_error(std::string("RAW unpack failed: ") + libraw_strerror(result));
     }
-    result = processor.dcraw_process();
+    result = processor->dcraw_process();
     if (result != LIBRAW_SUCCESS) {
         throw std::runtime_error(std::string("RAW processing failed: ") + libraw_strerror(result));
     }
 
-    libraw_processed_image_t *processed = processor.dcraw_make_mem_image(&result);
+    libraw_processed_image_t *processed = processor->dcraw_make_mem_image(&result);
     if (processed == nullptr || result != LIBRAW_SUCCESS) {
         throw std::runtime_error(std::string("RAW bitmap creation failed: ") + libraw_strerror(result));
     }

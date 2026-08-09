@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <iostream>
+#include <thread>
 #include <vector>
 
 int main(int argc, char **argv) {
@@ -27,7 +28,11 @@ int main(int argc, char **argv) {
 
     if (argc == 4 && std::strcmp(argv[1], "--preview") == 0) {
         std::memset(error, 0, sizeof(error));
-        const int preview_result = pf_render_preview(argv[2], argv[3], 2000, error, sizeof(error));
+        int preview_result = 1;
+        std::thread decoder([&] {
+            preview_result = pf_render_preview(argv[2], argv[3], 2000, error, sizeof(error));
+        });
+        decoder.join();
         if (preview_result != 0) {
             std::cerr << "RAW preview failed: " << error << "\n";
             return 1;
