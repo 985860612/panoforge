@@ -1,0 +1,48 @@
+import Foundation
+
+enum PanoramaProjection: Int32, CaseIterable, Identifiable, Sendable {
+    case rectilinear = 0
+    case cylindrical = 1
+    case spherical = 2
+
+    var id: Int32 { rawValue }
+
+    var title: String {
+        switch self {
+        case .rectilinear: "平面"
+        case .cylindrical: "圆柱"
+        case .spherical: "球面"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .rectilinear: "保持直线，适合建筑与窄幅全景"
+        case .cylindrical: "减少两侧拉伸，适合横向宽幅"
+        case .spherical: "适合多排照片和超广视角"
+        }
+    }
+}
+
+enum PanoramaOutputFormat: String, CaseIterable, Identifiable, Sendable {
+    case jpeg
+    case png
+    case tiff
+
+    var id: String { rawValue }
+    var title: String { rawValue.uppercased() }
+    var fileExtension: String { self == .tiff ? "tif" : rawValue == "jpeg" ? "jpg" : rawValue }
+}
+
+struct SourcePhoto: Identifiable, Hashable, Sendable {
+    let url: URL
+    var id: URL { url }
+
+    var fileName: String { url.lastPathComponent }
+    var formatLabel: String { url.pathExtension.uppercased() }
+    var isRaw: Bool { Self.rawExtensions.contains(url.pathExtension.lowercased()) }
+
+    static let rawExtensions: Set<String> = ["arw", "dng", "cr2", "cr3", "nef", "raf", "rw2", "orf"]
+    static let supportedExtensions: Set<String> = rawExtensions.union(["jpg", "jpeg", "png", "tif", "tiff"])
+}
+
