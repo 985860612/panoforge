@@ -16,6 +16,7 @@ final class WorkspaceModel: ObservableObject {
     @Published var cropPercent = 0.0
     @Published var fanPercent = 0.0
     @Published var centerBulgePercent = 0.0
+    @Published var edgeAnchoring = true
     @Published var panoramaURL: URL?
     @Published var panoramaInfo: PanoramaRenderResult?
     @Published private(set) var isGeometryPreviewDirty = false
@@ -181,6 +182,7 @@ final class WorkspaceModel: ObservableObject {
         cropPercent = 0
         fanPercent = 0
         centerBulgePercent = 0
+        edgeAnchoring = true
         markGeometryChanged()
     }
 
@@ -207,7 +209,8 @@ final class WorkspaceModel: ObservableObject {
             rollDegrees: rollDegrees,
             cropPercent: cropPercent,
             fanPercent: fanPercent,
-            centerBulgePercent: centerBulgePercent
+            centerBulgePercent: centerBulgePercent,
+            edgeAnchoring: edgeAnchoring
         )
     }
 

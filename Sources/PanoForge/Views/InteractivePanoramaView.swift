@@ -11,6 +11,7 @@ struct InteractivePanoramaView: NSViewRepresentable {
     let cropPercent: Double
     let fanPercent: Double
     let centerBulgePercent: Double
+    let edgeAnchoring: Bool
     let onGeometryChange: (Double, Double) -> Void
 
     func makeNSView(context: Context) -> PanoramaImageView {
@@ -33,7 +34,8 @@ struct InteractivePanoramaView: NSViewRepresentable {
                 rollDegrees: rollDegrees,
                 cropPercent: cropPercent,
                 fanPercent: fanPercent,
-                centerBulgePercent: centerBulgePercent
+                centerBulgePercent: centerBulgePercent,
+                edgeAnchoring: edgeAnchoring
             )
         )
     }
@@ -46,6 +48,7 @@ private struct PanoramaPreviewGeometry: Equatable {
     let cropPercent: Double
     let fanPercent: Double
     let centerBulgePercent: Double
+    let edgeAnchoring: Bool
 }
 
 final class PanoramaImageView: NSView {
@@ -64,7 +67,8 @@ final class PanoramaImageView: NSView {
         rollDegrees: 0,
         cropPercent: 0,
         fanPercent: 0,
-        centerBulgePercent: 0
+        centerBulgePercent: 0,
+        edgeAnchoring: true
     )
 
     override var acceptsFirstResponder: Bool { true }
@@ -152,7 +156,9 @@ final class PanoramaImageView: NSView {
                 let influence = pow(max(0, 1 - normalizedX * normalizedX), 2)
                 let verticalOffset = fanStrength * drawSize.height * 0.22 *
                     normalizedX * normalizedX
-                let verticalScale = max(0.58, 1 + bulgeStrength * 0.42 * influence)
+                let verticalScale = geometry.edgeAnchoring
+                    ? 1
+                    : max(0.58, 1 + bulgeStrength * 0.42 * influence)
                 let sourceStart = bulgeSourcePosition(start)
                 let sourceEnd = bulgeSourcePosition(end)
                 let sourceSlice = NSRect(
@@ -161,12 +167,16 @@ final class PanoramaImageView: NSView {
                     width: sourceRect.width * max(sourceEnd - sourceStart, 0.0001),
                     height: sourceRect.height
                 )
+                let freeY = destinationRect.midY -
+                    destinationRect.height * verticalScale * 0.5 + verticalOffset
+                let anchoredY = destinationRect.minY + min(verticalOffset, 0)
                 let destinationSlice = NSRect(
                     x: destinationRect.minX + destinationRect.width * start,
-                    y: destinationRect.midY - destinationRect.height * verticalScale * 0.5 +
-                        verticalOffset,
+                    y: geometry.edgeAnchoring ? anchoredY : freeY,
                     width: destinationRect.width * (end - start) + 1,
-                    height: destinationRect.height * verticalScale
+                    height: geometry.edgeAnchoring
+                        ? destinationRect.height + abs(verticalOffset)
+                        : destinationRect.height * verticalScale
                 )
                 image.draw(
                     in: destinationSlice,

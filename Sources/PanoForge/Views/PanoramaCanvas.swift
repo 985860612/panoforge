@@ -20,6 +20,7 @@ struct PanoramaCanvas: View {
                     cropPercent: model.previewCropDelta,
                     fanPercent: model.previewFanDelta,
                     centerBulgePercent: model.previewCenterBulgeDelta,
+                    edgeAnchoring: model.edgeAnchoring,
                     onGeometryChange: model.adjustGeometry
                 )
 
