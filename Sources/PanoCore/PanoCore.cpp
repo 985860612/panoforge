@@ -339,10 +339,18 @@ cv::Rect largest_valid_rectangle(const cv::Mat &mask) {
     return best;
 }
 
-void crop_black_borders(cv::Mat &panorama) {
-    cv::Mat gray;
-    cv::cvtColor(panorama, gray, cv::COLOR_BGR2GRAY);
-    cv::Mat valid_mask = gray > 0;
+void crop_to_valid_coverage(cv::Mat &panorama, cv::Mat valid_mask) {
+    if (valid_mask.empty() || valid_mask.size() != panorama.size()) {
+        throw std::runtime_error("Panorama coverage mask does not match the rendered canvas");
+    }
+    if (valid_mask.channels() != 1) {
+        cv::cvtColor(valid_mask, valid_mask, cv::COLOR_BGR2GRAY);
+    }
+    if (valid_mask.depth() != CV_8U) {
+        cv::compare(valid_mask, 0, valid_mask, cv::CMP_GT);
+    } else {
+        valid_mask = valid_mask > 0;
+    }
     cv::morphologyEx(valid_mask, valid_mask, cv::MORPH_CLOSE,
                      cv::getStructuringElement(cv::MORPH_RECT, cv::Size(5, 5)));
     cv::erode(valid_mask, valid_mask,
@@ -351,6 +359,12 @@ void crop_black_borders(cv::Mat &panorama) {
     if (crop.area() > panorama.cols * panorama.rows / 10) {
         panorama = panorama(crop).clone();
     }
+}
+
+void crop_black_borders(cv::Mat &panorama) {
+    cv::Mat gray;
+    cv::cvtColor(panorama, gray, cv::COLOR_BGR2GRAY);
+    crop_to_valid_coverage(panorama, gray > 0);
 }
 
 class SharpnessSeamFinder final : public cv::detail::SeamFinder {
@@ -1030,7 +1044,10 @@ int stitch_paths_advanced(
         warped.convertTo(
             signed_image,
             CV_16S,
-            original_quality ? 0.5 : 1.0
+            // Multi-band Laplacian levels can amplify local contrast beyond
+            // the source range. Keep three signed-integer headroom bits so
+            // saturated RAW highlights cannot wrap into dark halos.
+            original_quality ? 0.125 : 1.0
         );
         blender->feed(signed_image, warped_mask, target_plan.corners[index]);
     }
@@ -1043,12 +1060,12 @@ int stitch_paths_advanced(
     blended.convertTo(
         panorama,
         original_quality ? CV_16U : CV_8U,
-        original_quality ? 2.0 : 1.0
+        original_quality ? 8.0 : 1.0
     );
     if (options.seamless_tone != 0) {
         normalize_global_exposure_any_depth(panorama);
     }
-    crop_black_borders(panorama);
+    crop_to_valid_coverage(panorama, blended_mask);
     crop_by_percent(panorama, options.crop_percent);
     write_panorama(output_path, panorama, original_quality);
 
