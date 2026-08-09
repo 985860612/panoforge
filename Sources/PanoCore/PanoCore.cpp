@@ -15,17 +15,24 @@
 #include <opencv2/stitching/warpers.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -56,15 +63,157 @@ struct SourceFrame {
     cv::Size full_size;
 };
 
+struct SourceSignature {
+    std::string path;
+    std::uintmax_t file_size = 0;
+    std::filesystem::file_time_type modified_at;
+    bool valid = false;
+};
+
 struct CameraAnalysisCache {
+    std::vector<SourceSignature> sources;
     std::vector<std::string> selected_paths;
     std::vector<std::string> active_paths;
     std::vector<cv::detail::CameraParams> cameras;
     double work_scale = 1.0;
 };
 
+struct ProxyCacheEntry {
+    std::uintmax_t file_size = 0;
+    std::filesystem::file_time_type modified_at;
+    cv::Mat proxy;
+    cv::Size full_size;
+    size_t memory_bytes = 0;
+    std::uint64_t last_access = 0;
+};
+
+struct PreviewBaseCache {
+    std::vector<SourceSignature> sources;
+    int projection = PFProjectionCylindrical;
+    int seamless_tone = 0;
+    int prefer_sharp_regions = 0;
+    double yaw_degrees = 0;
+    double pitch_degrees = 0;
+    double roll_degrees = 0;
+    cv::Mat panorama;
+    cv::Mat coverage_mask;
+    int selected_image_count = 0;
+};
+
+struct CachedPreviewBase {
+    cv::Mat panorama;
+    cv::Mat coverage_mask;
+    int selected_image_count = 0;
+};
+
 std::mutex camera_cache_mutex;
 std::unique_ptr<CameraAnalysisCache> camera_cache;
+std::mutex proxy_cache_mutex;
+std::unordered_map<std::string, ProxyCacheEntry> proxy_cache;
+size_t proxy_cache_bytes = 0;
+std::uint64_t proxy_cache_access = 0;
+std::mutex preview_base_cache_mutex;
+std::unique_ptr<PreviewBaseCache> preview_base_cache;
+
+constexpr size_t maximum_proxy_cache_bytes = 416ULL * 1024ULL * 1024ULL;
+constexpr size_t maximum_preview_base_cache_bytes = 96ULL * 1024ULL * 1024ULL;
+
+std::vector<SourceSignature> source_signatures(
+    const std::vector<std::string> &paths
+) {
+    std::vector<SourceSignature> signatures;
+    signatures.reserve(paths.size());
+    for (const std::string &path : paths) {
+        SourceSignature signature;
+        signature.path = path;
+        std::error_code size_error;
+        signature.file_size = std::filesystem::file_size(path, size_error);
+        std::error_code time_error;
+        signature.modified_at = std::filesystem::last_write_time(path, time_error);
+        signature.valid = !size_error && !time_error;
+        signatures.push_back(std::move(signature));
+    }
+    return signatures;
+}
+
+bool same_sources(
+    const std::vector<SourceSignature> &left,
+    const std::vector<SourceSignature> &right
+) {
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (size_t index = 0; index < left.size(); ++index) {
+        if (!left[index].valid || !right[index].valid ||
+            left[index].path != right[index].path ||
+            left[index].file_size != right[index].file_size ||
+            left[index].modified_at != right[index].modified_at) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<CachedPreviewBase> cached_preview_base(
+    const std::vector<SourceSignature> &sources,
+    const PFStitchOptions &options
+) {
+    if (options.render_quality != PFRenderQualityPreview) {
+        return std::nullopt;
+    }
+    std::lock_guard<std::mutex> lock(preview_base_cache_mutex);
+    if (preview_base_cache == nullptr ||
+        !same_sources(preview_base_cache->sources, sources) ||
+        preview_base_cache->projection != options.projection ||
+        preview_base_cache->seamless_tone != options.seamless_tone ||
+        preview_base_cache->prefer_sharp_regions != options.prefer_sharp_regions ||
+        preview_base_cache->yaw_degrees != options.yaw_degrees ||
+        preview_base_cache->pitch_degrees != options.pitch_degrees ||
+        preview_base_cache->roll_degrees != options.roll_degrees) {
+        return std::nullopt;
+    }
+    return CachedPreviewBase{
+        preview_base_cache->panorama.clone(),
+        preview_base_cache->coverage_mask.clone(),
+        preview_base_cache->selected_image_count
+    };
+}
+
+void cache_preview_base(
+    const std::vector<SourceSignature> &sources,
+    const PFStitchOptions &options,
+    const cv::Mat &panorama,
+    const cv::Mat &coverage_mask,
+    int selected_image_count
+) {
+    if (options.render_quality != PFRenderQualityPreview || panorama.empty() ||
+        coverage_mask.empty() ||
+        std::any_of(sources.begin(), sources.end(), [](const SourceSignature &source) {
+            return !source.valid;
+        })) {
+        return;
+    }
+    const size_t memory_bytes = panorama.total() * panorama.elemSize() +
+        coverage_mask.total() * coverage_mask.elemSize();
+    if (memory_bytes > maximum_preview_base_cache_bytes) {
+        std::lock_guard<std::mutex> lock(preview_base_cache_mutex);
+        preview_base_cache.reset();
+        return;
+    }
+    auto updated = std::make_unique<PreviewBaseCache>();
+    updated->sources = sources;
+    updated->projection = options.projection;
+    updated->seamless_tone = options.seamless_tone;
+    updated->prefer_sharp_regions = options.prefer_sharp_regions;
+    updated->yaw_degrees = options.yaw_degrees;
+    updated->pitch_degrees = options.pitch_degrees;
+    updated->roll_degrees = options.roll_degrees;
+    updated->panorama = panorama.clone();
+    updated->coverage_mask = coverage_mask.clone();
+    updated->selected_image_count = selected_image_count;
+    std::lock_guard<std::mutex> lock(preview_base_cache_mutex);
+    preview_base_cache = std::move(updated);
+}
 
 void set_error(char *buffer, size_t capacity, const std::string &message) {
     if (buffer == nullptr || capacity == 0) {
@@ -181,6 +330,157 @@ void limit_longest_edge(cv::Mat &image, int maximum_edge) {
     }
     const double scale = static_cast<double>(maximum_edge) / longest_edge;
     cv::resize(image, image, cv::Size(), scale, scale, cv::INTER_AREA);
+}
+
+std::optional<SourceFrame> cached_proxy_frame(const std::string &path) {
+    std::error_code size_error;
+    const std::uintmax_t file_size = std::filesystem::file_size(path, size_error);
+    std::error_code time_error;
+    const auto modified_at = std::filesystem::last_write_time(path, time_error);
+    if (size_error || time_error) {
+        return std::nullopt;
+    }
+
+    std::lock_guard<std::mutex> lock(proxy_cache_mutex);
+    const auto match = proxy_cache.find(path);
+    if (match == proxy_cache.end()) {
+        return std::nullopt;
+    }
+    ProxyCacheEntry &entry = match->second;
+    if (entry.file_size != file_size || entry.modified_at != modified_at) {
+        proxy_cache_bytes -= entry.memory_bytes;
+        proxy_cache.erase(match);
+        return std::nullopt;
+    }
+    entry.last_access = ++proxy_cache_access;
+    return SourceFrame{path, entry.proxy, entry.full_size};
+}
+
+void cache_proxy_frame(const SourceFrame &frame) {
+    std::error_code size_error;
+    const std::uintmax_t file_size = std::filesystem::file_size(frame.path, size_error);
+    std::error_code time_error;
+    const auto modified_at = std::filesystem::last_write_time(frame.path, time_error);
+    if (size_error || time_error) {
+        return;
+    }
+
+    const size_t memory_bytes = frame.proxy.total() * frame.proxy.elemSize();
+    if (memory_bytes == 0 || memory_bytes > maximum_proxy_cache_bytes) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(proxy_cache_mutex);
+    const auto existing = proxy_cache.find(frame.path);
+    if (existing != proxy_cache.end()) {
+        proxy_cache_bytes -= existing->second.memory_bytes;
+        proxy_cache.erase(existing);
+    }
+    ProxyCacheEntry entry;
+    entry.file_size = file_size;
+    entry.modified_at = modified_at;
+    entry.proxy = frame.proxy;
+    entry.full_size = frame.full_size;
+    entry.memory_bytes = memory_bytes;
+    entry.last_access = ++proxy_cache_access;
+    proxy_cache_bytes += memory_bytes;
+    proxy_cache.emplace(frame.path, std::move(entry));
+
+    while (proxy_cache_bytes > maximum_proxy_cache_bytes && !proxy_cache.empty()) {
+        auto oldest = std::min_element(
+            proxy_cache.begin(),
+            proxy_cache.end(),
+            [](const auto &left, const auto &right) {
+                return left.second.last_access < right.second.last_access;
+            }
+        );
+        proxy_cache_bytes -= oldest->second.memory_bytes;
+        proxy_cache.erase(oldest);
+    }
+}
+
+SourceFrame decode_proxy_frame(const std::string &path, bool &cache_hit) {
+    if (auto cached = cached_proxy_frame(path)) {
+        cache_hit = true;
+        return std::move(*cached);
+    }
+
+    cache_hit = false;
+    cv::Mat proxy = decode_image(path, true);
+    const cv::Size decoded_size = proxy.size();
+    const cv::Size full_size = is_raw_extension(path)
+        ? cv::Size(decoded_size.width * 2, decoded_size.height * 2)
+        : decoded_size;
+    limit_longest_edge(proxy, 2200);
+    SourceFrame frame{path, std::move(proxy), full_size};
+    cache_proxy_frame(frame);
+    return frame;
+}
+
+std::vector<SourceFrame> decode_proxy_frames(
+    const std::vector<std::string> &paths,
+    const ProgressReporter &reporter
+) {
+    std::vector<SourceFrame> frames(paths.size());
+    std::atomic<size_t> next_index{0};
+    std::atomic<size_t> completed{0};
+    std::atomic<size_t> cache_hits{0};
+    std::atomic<bool> stopped{false};
+    std::mutex error_mutex;
+    std::mutex progress_mutex;
+    std::exception_ptr first_error;
+
+    const unsigned int available_threads = std::max(1U, std::thread::hardware_concurrency());
+    const size_t worker_count = std::min<size_t>(
+        paths.size(),
+        std::min<size_t>(4, available_threads)
+    );
+    std::vector<std::thread> workers;
+    workers.reserve(worker_count);
+    for (size_t worker = 0; worker < worker_count; ++worker) {
+        workers.emplace_back([&] {
+            try {
+                while (!stopped.load(std::memory_order_relaxed)) {
+                    const size_t index = next_index.fetch_add(1, std::memory_order_relaxed);
+                    if (index >= paths.size()) {
+                        return;
+                    }
+                    bool cache_hit = false;
+                    frames[index] = decode_proxy_frame(paths[index], cache_hit);
+                    if (cache_hit) {
+                        cache_hits.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    std::lock_guard<std::mutex> report_lock(progress_mutex);
+                    const size_t finished =
+                        completed.fetch_add(1, std::memory_order_relaxed) + 1;
+                    reporter.update(
+                        0.02 + 0.20 * static_cast<double>(finished) / paths.size(),
+                        cache_hit ? "正在读取代理缓存" : "正在并行解码代理图"
+                    );
+                }
+            } catch (...) {
+                stopped.store(true, std::memory_order_relaxed);
+                std::lock_guard<std::mutex> error_lock(error_mutex);
+                if (first_error == nullptr) {
+                    first_error = std::current_exception();
+                }
+            }
+        });
+    }
+    for (std::thread &worker : workers) {
+        worker.join();
+    }
+    if (first_error != nullptr) {
+        std::rethrow_exception(first_error);
+    }
+    if (cache_hits.load(std::memory_order_relaxed) > 0) {
+        reporter.update(
+            0.22,
+            "已复用 " + std::to_string(cache_hits.load(std::memory_order_relaxed)) +
+                " 张代理图"
+        );
+    }
+    return frames;
 }
 
 cv::Mat local_quality_map(const cv::Mat &source, const cv::Mat &mask) {
@@ -989,6 +1289,40 @@ void write_panorama(const std::string &path, const cv::Mat &panorama, bool origi
     throw std::runtime_error("Unsupported panorama output extension: " + extension);
 }
 
+void apply_output_geometry(
+    cv::Mat &panorama,
+    cv::Mat &coverage_mask,
+    const PFStitchOptions &options
+) {
+    const bool edge_anchoring = options.edge_anchoring != 0;
+    apply_center_bulge(
+        panorama,
+        coverage_mask,
+        options.center_bulge_percent,
+        edge_anchoring
+    );
+    apply_fan_curve(panorama, coverage_mask, options.fan_percent, edge_anchoring);
+    crop_to_valid_coverage(panorama, coverage_mask);
+    crop_by_percent(panorama, options.crop_percent);
+}
+
+void fill_render_info(
+    PFRenderInfo *render_info,
+    const cv::Mat &panorama,
+    const std::string &output_path,
+    int selected_image_count
+) {
+    if (render_info == nullptr) {
+        return;
+    }
+    render_info->width = panorama.cols;
+    render_info->height = panorama.rows;
+    const std::string extension = lowercase_extension(output_path);
+    render_info->bits_per_channel =
+        panorama.depth() == CV_16U && extension != ".jpg" && extension != ".jpeg" ? 16 : 8;
+    render_info->selected_image_count = selected_image_count;
+}
+
 int stitch_paths_advanced(
     const std::vector<std::string> &input_paths,
     const std::string &output_path,
@@ -1002,21 +1336,22 @@ int stitch_paths_advanced(
     cv::ocl::setUseOpenCL(false);
     reporter.update(0.01, "正在解码代理图");
 
-    std::vector<SourceFrame> frames;
-    frames.reserve(input_paths.size());
-    for (size_t index = 0; index < input_paths.size(); ++index) {
-        cv::Mat proxy = decode_image(input_paths[index], true);
-        const cv::Size decoded_size = proxy.size();
-        const cv::Size full_size = is_raw_extension(input_paths[index])
-            ? cv::Size(decoded_size.width * 2, decoded_size.height * 2)
-            : decoded_size;
-        limit_longest_edge(proxy, 2200);
-        frames.push_back({input_paths[index], std::move(proxy), full_size});
-        reporter.update(
-            0.02 + 0.20 * static_cast<double>(index + 1) / input_paths.size(),
-            "正在解码代理图"
+    const std::vector<SourceSignature> input_signatures = source_signatures(input_paths);
+    if (auto cached = cached_preview_base(input_signatures, options)) {
+        reporter.update(0.90, "正在复用预览融合结果");
+        apply_output_geometry(cached->panorama, cached->coverage_mask, options);
+        write_panorama(output_path, cached->panorama, false);
+        fill_render_info(
+            render_info,
+            cached->panorama,
+            output_path,
+            cached->selected_image_count
         );
+        reporter.update(1.0, "渲染完成");
+        return 0;
     }
+
+    std::vector<SourceFrame> frames = decode_proxy_frames(input_paths, reporter);
 
     const std::vector<size_t> selected_indices = select_sequence_keyframe_indices(frames, 16);
     std::vector<SourceFrame> selected;
@@ -1040,7 +1375,9 @@ int stitch_paths_advanced(
     bool reused_camera_cache = false;
     {
         std::lock_guard<std::mutex> lock(camera_cache_mutex);
-        if (camera_cache != nullptr && camera_cache->selected_paths == selected_paths) {
+        if (camera_cache != nullptr &&
+            camera_cache->selected_paths == selected_paths &&
+            same_sources(camera_cache->sources, input_signatures)) {
             cameras = camera_cache->cameras;
             work_scale = camera_cache->work_scale;
             active.reserve(camera_cache->active_paths.size());
@@ -1090,6 +1427,7 @@ int stitch_paths_advanced(
     validate_camera_topology(active, cameras, work_scale, options);
     if (!reused_camera_cache) {
         auto updated_cache = std::make_unique<CameraAnalysisCache>();
+        updated_cache->sources = input_signatures;
         updated_cache->selected_paths = selected_paths;
         updated_cache->cameras = cameras;
         updated_cache->work_scale = work_scale;
@@ -1281,26 +1619,16 @@ int stitch_paths_advanced(
         cv::rotate(panorama, panorama, cv::ROTATE_90_CLOCKWISE);
         cv::rotate(blended_mask, blended_mask, cv::ROTATE_90_CLOCKWISE);
     }
-    const bool edge_anchoring = options.edge_anchoring != 0;
-    apply_center_bulge(
+    cache_preview_base(
+        input_signatures,
+        options,
         panorama,
         blended_mask,
-        options.center_bulge_percent,
-        edge_anchoring
+        static_cast<int>(active.size())
     );
-    apply_fan_curve(panorama, blended_mask, options.fan_percent, edge_anchoring);
-    crop_to_valid_coverage(panorama, blended_mask);
-    crop_by_percent(panorama, options.crop_percent);
+    apply_output_geometry(panorama, blended_mask, options);
     write_panorama(output_path, panorama, original_quality);
-
-    if (render_info != nullptr) {
-        render_info->width = panorama.cols;
-        render_info->height = panorama.rows;
-        const std::string extension = lowercase_extension(output_path);
-        render_info->bits_per_channel =
-            panorama.depth() == CV_16U && extension != ".jpg" && extension != ".jpeg" ? 16 : 8;
-        render_info->selected_image_count = static_cast<int>(active.size());
-    }
+    fill_render_info(render_info, panorama, output_path, static_cast<int>(active.size()));
     reporter.update(1.0, "渲染完成");
     return 0;
 }
@@ -1308,7 +1636,7 @@ int stitch_paths_advanced(
 }  // namespace
 
 extern "C" const char *pf_core_version(void) {
-    return "0.5.0";
+    return "0.5.1";
 }
 
 extern "C" int pf_probe_image(
