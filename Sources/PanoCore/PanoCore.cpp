@@ -1636,7 +1636,7 @@ int stitch_paths_advanced(
 }  // namespace
 
 extern "C" const char *pf_core_version(void) {
-    return "0.5.1";
+    return "0.5.2";
 }
 
 extern "C" int pf_probe_image(
