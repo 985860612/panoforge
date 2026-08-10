@@ -27,7 +27,7 @@ int cancel_after_progress(void *context) {
 }  // namespace
 
 int main(int argc, char **argv) {
-    if (std::strcmp(pf_core_version(), "0.5.2") != 0) {
+    if (std::strcmp(pf_core_version(), "0.5.3") != 0) {
         std::cerr << "Unexpected PanoCore version\n";
         return 1;
     }
