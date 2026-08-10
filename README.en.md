@@ -24,12 +24,12 @@ PanoForge is an open-source, native macOS panorama stitcher built with SwiftUI, 
 
 ## Requirements
 
-- macOS 14 Sonoma or later
+- macOS 15 Sequoia or later
 - Xcode Command Line Tools with Swift 6.0 or later
 - [Homebrew](https://brew.sh/)
 - An Apple Silicon Mac is recommended; full-resolution panoramas can require substantial memory
 
-The source deployment target is macOS 14. OpenCV and LibRaw are installed locally through Homebrew. If a prebuilt bottle is unavailable for an older macOS release, Homebrew may build the dependency from source, making the initial installation considerably slower. Do not copy Homebrew dynamic libraries built on a newer macOS release to an older system.
+The source deployment target is macOS 15. The project pins OpenCV 5.0.0 and uses its build script to create and cache a minimal source build. LibRaw is installed through Homebrew. Do not copy dynamic libraries built on a newer macOS release to an older system.
 
 ## Download a release
 
@@ -37,7 +37,7 @@ The source deployment target is macOS 14. OpenCV and LibRaw are installed locall
 2. Open the DMG and drag `PanoForge.app` into `Applications`.
 3. On first launch, right-click the application in Finder and choose **Open**. If macOS still blocks it, open **System Settings → Privacy & Security** and confirm that you want to open PanoForge.
 
-The release targets Apple Silicon and requires macOS 14 or later. OpenCV, LibRaw, and their runtime dependencies are bundled, so Homebrew is not required. ZIP and SHA-256 checksum files are also attached to each release. The application is not signed with an Apple Developer ID or notarized yet, so macOS displays a security warning.
+The release targets Apple Silicon and requires macOS 15 or later. OpenCV 5, LibRaw, and their runtime dependencies are bundled, so Homebrew is not required. ZIP and SHA-256 checksum files are also attached to each release. The application is not signed with an Apple Developer ID or notarized yet, so macOS displays a security warning.
 
 ## Build from source
 
@@ -52,7 +52,7 @@ macOS will report that they are already installed if no update is needed.
 ### 2. Install dependencies
 
 ```bash
-brew install libraw opencv cmake
+brew install libraw cmake ninja
 ```
 
 ### 3. Clone the repository
@@ -60,6 +60,7 @@ brew install libraw opencv cmake
 ```bash
 git clone https://github.com/985860612/panoforge.git
 cd panoforge
+./scripts/build-opencv.sh
 ```
 
 ### 4. Launch the graphical application

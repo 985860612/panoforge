@@ -1,4 +1,5 @@
 .build/
+.panoforge-deps/
 .swiftpm/
 .worktrees/
 DerivedData/
@@ -6,4 +7,3 @@ DerivedData/
 *.pano-cache/
 *.xcuserstate
 .DS_Store
-

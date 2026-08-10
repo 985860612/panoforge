@@ -24,12 +24,12 @@ PanoForge 是一个开源的 macOS 原生 RAW 全景拼接工具，使用 SwiftU
 
 ## 系统要求
 
-- macOS 14 Sonoma 或更高版本
+- macOS 15 Sequoia 或更高版本
 - Xcode Command Line Tools，Swift 6.0 或更高版本
 - [Homebrew](https://brew.sh/)
 - 建议 Apple Silicon Mac；大尺寸原始画质拼接需要较多内存
 
-PanoForge 的源码部署目标是 macOS 14。OpenCV 和 LibRaw 会由 Homebrew 在本机安装；如果旧系统没有对应的预编译 bottle，Homebrew 可能从源码构建依赖，因此首次安装会明显更久。不要把高版本 macOS 上的 Homebrew 动态库直接复制到旧系统使用。
+PanoForge 的源码部署目标是 macOS 15。项目固定使用 OpenCV 5.0.0，并通过项目脚本精简源码构建和缓存；LibRaw 由 Homebrew 安装。不要把高版本 macOS 上构建的动态库直接复制到旧系统使用。
 
 ## 下载发行版
 
@@ -37,7 +37,7 @@ PanoForge 的源码部署目标是 macOS 14。OpenCV 和 LibRaw 会由 Homebrew 
 2. 打开 DMG，把 `PanoForge.app` 拖入 `Applications`。
 3. 第一次启动时，在 Finder 中右键应用并选择“打开”。如果仍被拦截，进入“系统设置 → 隐私与安全性”，确认打开 PanoForge。
 
-发行包面向 Apple Silicon，最低需要 macOS 14，并已内置 OpenCV、LibRaw 及运行依赖，不需要另外安装 Homebrew。下载页同时提供 ZIP 和 SHA-256 校验文件。当前发行包未经 Apple Developer ID 签名和公证，因此 macOS 会显示安全提醒。
+发行包面向 Apple Silicon，最低需要 macOS 15，并已内置 OpenCV 5、LibRaw 及运行依赖，不需要另外安装 Homebrew。下载页同时提供 ZIP 和 SHA-256 校验文件。当前发行包未经 Apple Developer ID 签名和公证，因此 macOS 会显示安全提醒。
 
 ## 从源码构建
 
@@ -52,7 +52,7 @@ xcode-select --install
 ### 2. 安装依赖
 
 ```bash
-brew install libraw opencv cmake
+brew install libraw cmake ninja
 ```
 
 ### 3. 获取源码
@@ -60,6 +60,7 @@ brew install libraw opencv cmake
 ```bash
 git clone https://github.com/985860612/panoforge.git
 cd panoforge
+./scripts/build-opencv.sh
 ```
 
 ### 4. 启动图形界面

@@ -6,16 +6,9 @@ import Foundation
 let homebrewPrefix = FileManager.default.fileExists(atPath: "/opt/homebrew")
     ? "/opt/homebrew"
     : "/usr/local"
-let opencvInclude = ["opencv5", "opencv4"]
-    .map { "\(homebrewPrefix)/opt/opencv/include/\($0)" }
-    .first {
-        FileManager.default.fileExists(
-            atPath: URL(fileURLWithPath: $0).appendingPathComponent("opencv2/core.hpp").path
-        )
-    } ?? "\(homebrewPrefix)/opt/opencv/include/opencv4"
-let usesOpenCV5 = opencvInclude.hasSuffix("/opencv5")
-let opencvFeaturesLibrary = usesOpenCV5 ? "opencv_features" : "opencv_features2d"
-let opencvCalibrationLibrary = usesOpenCV5 ? "opencv_calib" : "opencv_calib3d"
+let opencvPrefix = ProcessInfo.processInfo.environment["PANOFORGE_OPENCV_PREFIX"]
+    ?? "\(homebrewPrefix)/opt/opencv"
+let opencvInclude = "\(opencvPrefix)/include/opencv5"
 
 func commandOutput(_ executable: String, _ arguments: [String]) -> String {
     let process = Process()
@@ -44,8 +37,8 @@ let standardLibraryInclude = FileManager.default.fileExists(
 
 let package = Package(
     name: "PanoForge",
-    // SwiftUI APIs used by the app are available on macOS 14 and later.
-    platforms: [.macOS("14.0")],
+    // The release build and bundled OpenCV 5 libraries target macOS 15 and later.
+    platforms: [.macOS("15.0")],
     products: [
         .executable(name: "PanoForge", targets: ["PanoForge"]),
         .executable(name: "PanoCoreSmoke", targets: ["PanoCoreSmoke"])
@@ -65,18 +58,18 @@ let package = Package(
             linkerSettings: [
                 .unsafeFlags([
                     "-L\(homebrewPrefix)/opt/libraw/lib",
-                    "-L\(homebrewPrefix)/opt/opencv/lib",
+                    "-L\(opencvPrefix)/lib",
                     "-Xlinker", "-rpath",
                     "-Xlinker", "\(homebrewPrefix)/opt/libraw/lib",
                     "-Xlinker", "-rpath",
-                    "-Xlinker", "\(homebrewPrefix)/opt/opencv/lib"
+                    "-Xlinker", "\(opencvPrefix)/lib"
                 ]),
                 .linkedLibrary("raw"),
                 .linkedLibrary("opencv_stitching"),
                 .linkedLibrary("opencv_imgcodecs"),
                 .linkedLibrary("opencv_imgproc"),
-                .linkedLibrary(opencvFeaturesLibrary),
-                .linkedLibrary(opencvCalibrationLibrary),
+                .linkedLibrary("opencv_features"),
+                .linkedLibrary("opencv_calib"),
                 .linkedLibrary("opencv_core"),
                 .linkedLibrary("c++")
             ]
