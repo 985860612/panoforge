@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source_prefix="$ROOT/.panoforge-deps/opencv-5.0.0-macos15.0-$(uname -m)"
+if [ -z "${PANOFORGE_OPENCV_PREFIX:-}" ] &&
+  [ -f "$source_prefix/include/opencv5/opencv2/core.hpp" ]; then
+  export PANOFORGE_OPENCV_PREFIX="$source_prefix"
+fi
+
 swift build -j 2
 swift run -j 2 PanoCoreSmoke
 
@@ -11,4 +18,3 @@ fi
 
 git diff --check
 echo "PanoForge checks passed"
-

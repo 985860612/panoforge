@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.5.5}"
+VERSION="${1:-0.6.0}"
 BUILD_NUMBER="${2:-${GITHUB_RUN_NUMBER:-1}}"
 ARCH="$(uname -m)"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,19 +22,31 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for command_name in brew swift sips iconutil dylibbundler codesign ditto hdiutil grep; do
+for command_name in brew swift sips iconutil dylibbundler codesign ditto hdiutil grep vtool; do
   command -v "$command_name" >/dev/null || {
     echo "缺少打包命令: $command_name" >&2
     exit 1
   }
 done
 
-for formula in libraw opencv; do
-  brew list --versions "$formula" >/dev/null || {
-    echo "缺少依赖: $formula" >&2
-    exit 1
-  }
-done
+brew list --versions libraw >/dev/null || {
+  echo "缺少依赖: libraw" >&2
+  exit 1
+}
+
+LOCAL_OPENCV_PREFIX="$ROOT/.panoforge-deps/opencv-5.0.0-macos15.0-$ARCH"
+if [ -n "${PANOFORGE_OPENCV_PREFIX:-}" ]; then
+  OPENCV_PREFIX="$PANOFORGE_OPENCV_PREFIX"
+elif [ -f "$LOCAL_OPENCV_PREFIX/include/opencv5/opencv2/core.hpp" ]; then
+  OPENCV_PREFIX="$LOCAL_OPENCV_PREFIX"
+else
+  OPENCV_PREFIX="$(brew --prefix opencv 2>/dev/null || true)"
+fi
+if [ ! -f "$OPENCV_PREFIX/include/opencv5/opencv2/core.hpp" ]; then
+  echo "缺少 OpenCV 5: 请先运行 ./scripts/build-opencv.sh" >&2
+  exit 1
+fi
+export PANOFORGE_OPENCV_PREFIX="$OPENCV_PREFIX"
 
 mkdir -p "$OUTPUT_DIR"
 rm -rf "$APP"
@@ -42,7 +54,7 @@ rm -f "$ZIP" "$DMG" "$CHECKSUMS"
 
 echo "[1/7] 构建 release 可执行文件"
 cd "$ROOT"
-MACOSX_DEPLOYMENT_TARGET=14.0 swift build -c release -j "${SWIFT_BUILD_JOBS:-2}"
+MACOSX_DEPLOYMENT_TARGET=15.0 swift build -c release -j "${SWIFT_BUILD_JOBS:-2}"
 
 echo "[2/7] 创建应用包和 Info.plist"
 mkdir -p "$CONTENTS/MacOS" "$FRAMEWORKS" "$RESOURCES/Licenses"
@@ -65,7 +77,7 @@ cat > "$CONTENTS/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict>
@@ -94,14 +106,14 @@ make_icon 512 icon_512x512.png
 make_icon 1024 icon_512x512@2x.png
 iconutil -c icns "$ICONSET" -o "$RESOURCES/PanoForge.icns"
 
-echo "[4/7] 收集并重写 Homebrew 动态库"
-SEARCH_ARGS=()
+echo "[4/7] 收集并重写 OpenCV 5 与 Homebrew 动态库"
+SEARCH_ARGS=("-s" "$OPENCV_PREFIX/lib")
 while IFS= read -r formula; do
   prefix="$(brew --prefix "$formula" 2>/dev/null || true)"
   if [ -n "$prefix" ] && [ -d "$prefix/lib" ]; then
     SEARCH_ARGS+=("-s" "$prefix/lib")
   fi
-done < <({ printf '%s\n' opencv libraw; brew deps --formula opencv libraw; } | sort -u)
+done < <({ printf '%s\n' libraw; brew deps --formula libraw; } | sort -u)
 
 DYLIB_LOG="$TMP_DIR/dylibbundler.log"
 if ! dylibbundler \
@@ -137,9 +149,25 @@ if find "$CONTENTS/MacOS" "$FRAMEWORKS" -type f -print0 | \
   exit 1
 fi
 
+incompatible_macos=0
+while IFS= read -r -d '' binary; do
+  min_macos="$(vtool -show-build "$binary" 2>/dev/null | awk '$1 == "minos" {print $2; exit}')"
+  if [ -n "$min_macos" ] && awk -v version="$min_macos" 'BEGIN { exit !(version + 0 > 15.0) }'; then
+    echo "最低系统版本超过 macOS 15: $binary ($min_macos)" >&2
+    incompatible_macos=1
+  fi
+done < <(find "$CONTENTS/MacOS" "$FRAMEWORKS" -type f -print0)
+if [ "$incompatible_macos" -ne 0 ]; then
+  echo "请在 GitHub macos-15 runner 或 macOS 15 构建机生成发行包" >&2
+  exit 1
+fi
+
 echo "[5/7] 附带项目及依赖许可证"
 cp "$ROOT/LICENSE" "$RESOURCES/Licenses/PanoForge-MIT.txt"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$RESOURCES/Licenses/THIRD_PARTY_NOTICES.md"
+while IFS= read -r license_file; do
+  cp "$license_file" "$RESOURCES/Licenses/OpenCV-5-$(basename "$license_file")"
+done < <(find "$OPENCV_PREFIX/share/licenses/opencv5" -maxdepth 1 -type f | sort)
 while IFS= read -r formula; do
   prefix="$(brew --prefix "$formula" 2>/dev/null || true)"
   [ -n "$prefix" ] || continue
@@ -150,7 +178,7 @@ while IFS= read -r formula; do
     cp "$license_file" "$RESOURCES/Licenses/${safe_formula}-${index}-$(basename "$license_file")"
   done < <(find -L "$prefix" -maxdepth 4 -type f \
     \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'NOTICE*' \) 2>/dev/null | sort)
-done < <({ printf '%s\n' opencv libraw; brew deps --formula opencv libraw; } | sort -u)
+done < <({ printf '%s\n' libraw; brew deps --formula libraw; } | sort -u)
 
 echo "[6/7] 临时签名并验证应用包"
 codesign --force --deep --sign - "$APP"
