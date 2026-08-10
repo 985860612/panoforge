@@ -7,12 +7,8 @@ final class WorkspaceModel: ObservableObject {
     @Published var photos: [SourcePhoto] = []
     @Published var projection: PanoramaProjection = .cylindrical
     @Published var outputFormat: PanoramaOutputFormat = .tiff
-    @Published var renderQuality: PanoramaRenderQuality = .original
     @Published var seamlessTone = true
     @Published var preferSharpRegions = true
-    @Published var yawDegrees = 0.0
-    @Published var pitchDegrees = 0.0
-    @Published var rollDegrees = 0.0
     @Published var cropPercent = 0.0
     @Published var fanPercent = 0.0
     @Published var centerBulgePercent = 0.0
@@ -28,21 +24,12 @@ final class WorkspaceModel: ObservableObject {
 
     private let engine = PanoEngine()
     private var processingTask: Task<Void, Never>?
-    private var renderedYawDegrees = 0.0
-    private var renderedPitchDegrees = 0.0
-    private var renderedRollDegrees = 0.0
     private var renderedCropPercent = 0.0
     private var renderedFanPercent = 0.0
     private var renderedCenterBulgePercent = 0.0
 
     var canStitch: Bool { photos.count >= 2 && !isProcessing }
-    var canExport: Bool {
-        panoramaURL != nil && !isProcessing &&
-            (renderQuality == .original || !isGeometryPreviewDirty)
-    }
-    var previewYawDelta: Double { yawDegrees - renderedYawDegrees }
-    var previewPitchDelta: Double { pitchDegrees - renderedPitchDegrees }
-    var previewRollDelta: Double { rollDegrees - renderedRollDegrees }
+    var canExport: Bool { panoramaURL != nil && !isProcessing }
     var previewCropDelta: Double { cropPercent - renderedCropPercent }
     var previewFanDelta: Double { fanPercent - renderedFanPercent }
     var previewCenterBulgeDelta: Double {
@@ -104,9 +91,6 @@ final class WorkspaceModel: ObservableObject {
                 }
                 panoramaURL = result.url
                 panoramaInfo = result
-                renderedYawDegrees = request.yawDegrees
-                renderedPitchDegrees = request.pitchDegrees
-                renderedRollDegrees = request.rollDegrees
                 renderedCropPercent = request.cropPercent
                 renderedFanPercent = request.fanPercent
                 renderedCenterBulgePercent = request.centerBulgePercent
@@ -124,24 +108,19 @@ final class WorkspaceModel: ObservableObject {
 
     func exportPanorama() {
         guard canExport else { return }
-        let effectiveFormat: PanoramaOutputFormat = renderQuality == .preview ? .jpeg : outputFormat
         let panel = NSSavePanel()
-        panel.title = renderQuality == .original ? "导出原始画质全景图" : "导出快速预览"
-        panel.nameFieldStringValue = "panorama.\(effectiveFormat.fileExtension)"
-        panel.allowedContentTypes = [UTType(filenameExtension: effectiveFormat.fileExtension)].compactMap { $0 }
+        panel.title = "导出全景图"
+        panel.nameFieldStringValue = "panorama.\(outputFormat.fileExtension)"
+        panel.allowedContentTypes = [UTType(filenameExtension: outputFormat.fileExtension)].compactMap { $0 }
         guard panel.runModal() == .OK, let destination = panel.url else { return }
 
-        if renderQuality == .preview {
-            exportPreview(to: destination)
-            return
-        }
         guard hasEnoughDiskSpace(for: destination) else {
             errorText = "原始画质导出至少需要 3GB 可用磁盘空间"
             return
         }
 
         beginProcessing(exporting: true, status: "正在准备原尺寸 RAW 渲染")
-        let request = makeRequest(quality: .original, format: effectiveFormat)
+        let request = makeRequest(quality: .original, format: outputFormat)
         processingTask = Task {
             do {
                 let result = try await engine.render(
@@ -169,16 +148,7 @@ final class WorkspaceModel: ObservableObject {
         Task { await engine.cancel() }
     }
 
-    func adjustGeometry(yawDelta: Double, pitchDelta: Double) {
-        yawDegrees = min(max(yawDegrees + yawDelta, -45), 45)
-        pitchDegrees = min(max(pitchDegrees + pitchDelta, -30), 30)
-        markGeometryChanged()
-    }
-
     func resetGeometry() {
-        yawDegrees = 0
-        pitchDegrees = 0
-        rollDegrees = 0
         cropPercent = 0
         fanPercent = 0
         centerBulgePercent = 0
@@ -204,9 +174,6 @@ final class WorkspaceModel: ObservableObject {
             preferSharpRegions: preferSharpRegions,
             quality: quality,
             format: format,
-            yawDegrees: yawDegrees,
-            pitchDegrees: pitchDegrees,
-            rollDegrees: rollDegrees,
             cropPercent: cropPercent,
             fanPercent: fanPercent,
             centerBulgePercent: centerBulgePercent,
@@ -233,23 +200,9 @@ final class WorkspaceModel: ObservableObject {
         panoramaURL = nil
         panoramaInfo = nil
         isGeometryPreviewDirty = false
-        renderedYawDegrees = 0
-        renderedPitchDegrees = 0
-        renderedRollDegrees = 0
         renderedCropPercent = 0
         renderedFanPercent = 0
         renderedCenterBulgePercent = 0
-    }
-
-    private func exportPreview(to destination: URL) {
-        guard let panoramaURL else { return }
-        do {
-            let data = try Data(contentsOf: panoramaURL)
-            try data.write(to: destination, options: .atomic)
-            statusText = "已导出快速预览到 \(destination.lastPathComponent)"
-        } catch {
-            errorText = "导出失败：\(error.localizedDescription)"
-        }
     }
 
     private func hasEnoughDiskSpace(for destination: URL) -> Bool {

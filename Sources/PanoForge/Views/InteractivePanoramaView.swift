@@ -5,17 +5,16 @@ struct InteractivePanoramaView: NSViewRepresentable {
     let url: URL
     @Binding var zoom: CGFloat
     let resetToken: Int
-    let yawDegrees: Double
-    let pitchDegrees: Double
-    let rollDegrees: Double
     let cropPercent: Double
     let fanPercent: Double
     let centerBulgePercent: Double
     let edgeAnchoring: Bool
-    let onGeometryChange: (Double, Double) -> Void
 
     func makeNSView(context: Context) -> PanoramaImageView {
-        PanoramaImageView()
+        let view = PanoramaImageView()
+        view.wantsLayer = true
+        view.layer?.masksToBounds = true
+        return view
     }
 
     func updateNSView(_ view: PanoramaImageView, context: Context) {
@@ -24,14 +23,10 @@ struct InteractivePanoramaView: NSViewRepresentable {
                 zoom = value
             }
         }
-        view.onGeometryChange = onGeometryChange
         view.display(
             url: url,
             resetToken: resetToken,
             geometry: PanoramaPreviewGeometry(
-                yawDegrees: yawDegrees,
-                pitchDegrees: pitchDegrees,
-                rollDegrees: rollDegrees,
                 cropPercent: cropPercent,
                 fanPercent: fanPercent,
                 centerBulgePercent: centerBulgePercent,
@@ -42,9 +37,6 @@ struct InteractivePanoramaView: NSViewRepresentable {
 }
 
 private struct PanoramaPreviewGeometry: Equatable {
-    let yawDegrees: Double
-    let pitchDegrees: Double
-    let rollDegrees: Double
     let cropPercent: Double
     let fanPercent: Double
     let centerBulgePercent: Double
@@ -53,7 +45,6 @@ private struct PanoramaPreviewGeometry: Equatable {
 
 final class PanoramaImageView: NSView {
     var onZoomChange: ((CGFloat) -> Void)?
-    var onGeometryChange: ((Double, Double) -> Void)?
 
     private var image: NSImage?
     private var imageURL: URL?
@@ -62,9 +53,6 @@ final class PanoramaImageView: NSView {
     private var lastDragPoint: CGPoint?
     private var lastResetToken = 0
     private var geometry = PanoramaPreviewGeometry(
-        yawDegrees: 0,
-        pitchDegrees: 0,
-        rollDegrees: 0,
         cropPercent: 0,
         fanPercent: 0,
         centerBulgePercent: 0,
@@ -109,21 +97,14 @@ final class PanoramaImageView: NSView {
             width: sourceRect.width * fitScale * zoom * uncropScale,
             height: sourceRect.height * fitScale * zoom * uncropScale
         )
-        let geometryOffset = NSPoint(
-            x: CGFloat(geometry.yawDegrees / 100) * drawSize.width,
-            y: CGFloat(geometry.pitchDegrees / 60) * drawSize.height
-        )
         let origin = NSPoint(
-            x: bounds.midX - drawSize.width / 2 + translation.x + geometryOffset.x,
-            y: bounds.midY - drawSize.height / 2 + translation.y + geometryOffset.y
+            x: bounds.midX - drawSize.width / 2 + translation.x,
+            y: bounds.midY - drawSize.height / 2 + translation.y
         )
 
         guard let context = NSGraphicsContext.current else { return }
         context.saveGraphicsState()
-        let center = NSPoint(x: bounds.midX, y: bounds.midY)
-        context.cgContext.translateBy(x: center.x, y: center.y)
-        context.cgContext.rotate(by: CGFloat(geometry.rollDegrees * .pi / 180))
-        context.cgContext.translateBy(x: -center.x, y: -center.y)
+        NSBezierPath(rect: bounds).addClip()
         context.imageInterpolation = .high
         let destinationRect = NSRect(origin: origin, size: drawSize)
         if abs(geometry.fanPercent) < 0.01 &&
@@ -293,14 +274,8 @@ final class PanoramaImageView: NSView {
             lastDragPoint = point
             return
         }
-        let deltaX = point.x - previous.x
-        let deltaY = point.y - previous.y
-        if event.modifierFlags.contains(.command) {
-            onGeometryChange?(Double(deltaX) * 0.08, Double(deltaY) * 0.08)
-        } else {
-            translation.x += deltaX
-            translation.y += deltaY
-        }
+        translation.x += point.x - previous.x
+        translation.y += point.y - previous.y
         lastDragPoint = point
         needsDisplay = true
     }

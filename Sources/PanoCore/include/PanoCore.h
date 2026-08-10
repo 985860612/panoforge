@@ -33,9 +33,6 @@ typedef struct PFStitchOptions {
     int seamless_tone;
     int prefer_sharp_regions;
     int render_quality;
-    double yaw_degrees;
-    double pitch_degrees;
-    double roll_degrees;
     double crop_percent;
     double fan_percent;
     double center_bulge_percent;

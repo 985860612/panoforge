@@ -12,13 +12,13 @@ struct InspectorPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    sourceSection
+                    Divider()
                     projectionSection
                     Divider()
                     geometrySection
                     Divider()
                     qualitySection
-                    Divider()
-                    outputSection
                     if let error = model.errorText {
                         Text(error)
                             .font(.system(size: 11))
@@ -44,7 +44,20 @@ struct InspectorPanel: View {
                         .disabled(!model.canStitch)
                         .frame(maxWidth: .infinity)
                     if model.panoramaURL != nil {
-                        Button(model.renderQuality == .original ? "导出原始画质" : "导出快速预览") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("输出格式")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 5) {
+                                ForEach(PanoramaOutputFormat.allCases) { format in
+                                    Button(format.title) { model.outputFormat = format }
+                                        .buttonStyle(FlatButtonStyle(primary: model.outputFormat == format))
+                                }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Button("导出") {
                             model.exportPanorama()
                         }
                         .buttonStyle(FlatButtonStyle())
@@ -65,8 +78,65 @@ struct InspectorPanel: View {
             }
             .padding(10)
         }
-        .frame(width: 300)
+        .frame(width: 340)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var sourceSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionTitle(text: "源照片")
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(model.photos.isEmpty ? "尚未导入照片" : "已导入 \(model.photos.count) 张照片")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    if !model.photos.isEmpty {
+                        Text(sourceFormats)
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text(sourceDetail)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 3))
+
+            HStack(spacing: 7) {
+                Button(model.photos.isEmpty ? "导入照片" : "添加照片") {
+                    model.importPhotos()
+                }
+                .buttonStyle(FlatButtonStyle(primary: true))
+                .disabled(model.isProcessing)
+
+                if !model.photos.isEmpty {
+                    Button("清空") { model.removeAll() }
+                        .buttonStyle(FlatButtonStyle())
+                        .disabled(model.isProcessing)
+                }
+            }
+        }
+    }
+
+    private var sourceFormats: String {
+        Array(Set(model.photos.map(\.formatLabel))).sorted().joined(separator: " · ")
+    }
+
+    private var sourceDetail: String {
+        guard let first = model.photos.first else {
+            return "支持 ARW、DNG、JPEG、PNG 和 TIFF；相邻照片建议保留 30%–50% 重叠。"
+        }
+        guard let last = model.photos.last, first != last else { return first.fileName }
+        return "\(first.fileName) – \(last.fileName)"
     }
 
     private var projectionSection: some View {
@@ -122,27 +192,6 @@ struct InspectorPanel: View {
                     .foregroundStyle(panoAccent)
             }
             GeometrySlider(
-                title: "水平视角",
-                value: $model.yawDegrees,
-                range: -45...45,
-                suffix: "°",
-                onChanged: model.markGeometryChanged
-            )
-            GeometrySlider(
-                title: "垂直视角",
-                value: $model.pitchDegrees,
-                range: -30...30,
-                suffix: "°",
-                onChanged: model.markGeometryChanged
-            )
-            GeometrySlider(
-                title: "地平线旋转",
-                value: $model.rollDegrees,
-                range: -15...15,
-                suffix: "°",
-                onChanged: model.markGeometryChanged
-            )
-            GeometrySlider(
                 title: "边缘裁剪",
                 value: $model.cropPercent,
                 range: 0...20,
@@ -175,10 +224,6 @@ struct InspectorPanel: View {
                 isOn: $model.edgeAnchoring,
                 onChanged: model.markGeometryChanged
             )
-            Text("按住 Command 在预览中拖动，可调整水平与垂直视角")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -198,60 +243,4 @@ struct InspectorPanel: View {
         }
     }
 
-    private var outputSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: "导出画质")
-            ForEach(PanoramaRenderQuality.allCases) { quality in
-                Button {
-                    model.renderQuality = quality
-                    if quality == .original && model.outputFormat == .jpeg {
-                        model.outputFormat = .tiff
-                    }
-                } label: {
-                    HStack(alignment: .top, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(model.renderQuality == quality ? panoAccent : Color.clear)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 3)
-                                    .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
-                            )
-                            .frame(width: 13, height: 13)
-                            .padding(.top, 1)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(quality.title)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.primary)
-                            Text(quality.detail)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(5)
-                    .contentShape(Rectangle())
-                    .background(model.renderQuality == quality ? panoAccent.opacity(0.08) : Color.clear)
-                    .clipShape(RoundedRectangle(cornerRadius: 3))
-                }
-                .buttonStyle(.plain)
-            }
-
-            SectionTitle(text: "输出格式")
-            if model.renderQuality == .preview {
-                Text("快速预览固定导出为 JPEG（8 位）")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: 5) {
-                    ForEach(PanoramaOutputFormat.allCases) { format in
-                        Button(format.title) { model.outputFormat = format }
-                            .buttonStyle(FlatButtonStyle(primary: model.outputFormat == format))
-                    }
-                }
-                Text(model.outputFormat == .jpeg ? "JPEG 最终为 8 位；TIFF 与 PNG 可保留 16 位" : "原始画质模式将保留 16 位 RGB")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
 }

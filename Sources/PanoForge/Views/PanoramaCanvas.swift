@@ -6,6 +6,49 @@ struct PanoramaCanvas: View {
     @State private var resetToken = 0
 
     var body: some View {
+        VStack(spacing: 0) {
+            canvasToolbar
+            Divider()
+            canvas
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    private var canvasToolbar: some View {
+        HStack(spacing: 10) {
+            Text("全景预览")
+                .font(.system(size: 13, weight: .semibold))
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(model.panoramaURL == nil ? Color.secondary.opacity(0.45) : panoAccent)
+                    .frame(width: 6, height: 6)
+                Text(model.panoramaURL == nil ? "等待生成" : "预览就绪")
+            }
+            .font(.system(size: 10))
+            .foregroundStyle(.secondary)
+
+            Spacer(minLength: 12)
+            if let description = model.panoramaDescription {
+                Text(description)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            if model.panoramaURL != nil {
+                Text("\(Int(zoom * 100))%")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 35, alignment: .trailing)
+                Button("适合窗口") { resetToken += 1 }
+                    .buttonStyle(FlatButtonStyle())
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 48)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var canvas: some View {
         ZStack(alignment: .bottomLeading) {
             Color(red: 0.105, green: 0.115, blue: 0.125)
 
@@ -14,15 +57,12 @@ struct PanoramaCanvas: View {
                     url: url,
                     zoom: $zoom,
                     resetToken: resetToken,
-                    yawDegrees: model.previewYawDelta,
-                    pitchDegrees: model.previewPitchDelta,
-                    rollDegrees: model.previewRollDelta,
                     cropPercent: model.previewCropDelta,
                     fanPercent: model.previewFanDelta,
                     centerBulgePercent: model.previewCenterBulgeDelta,
-                    edgeAnchoring: model.edgeAnchoring,
-                    onGeometryChange: model.adjustGeometry
+                    edgeAnchoring: model.edgeAnchoring
                 )
+                .clipped()
 
                 if model.isGeometryPreviewDirty {
                     VStack {
@@ -43,14 +83,10 @@ struct PanoramaCanvas: View {
                 }
 
                 HStack(spacing: 8) {
-                    Text("\(Int(zoom * 100))%")
-                    Text("拖动平移 · 滚轮缩放 · Command 拖动调整视角")
-                        .foregroundStyle(.white.opacity(0.58))
-                    Button("适合窗口") { resetToken += 1 }
-                        .buttonStyle(FlatButtonStyle())
+                    Text("拖动平移 · 滚轮缩放 · 双击恢复")
                 }
                 .font(.system(size: 10))
-                .foregroundStyle(.white.opacity(0.88))
+                .foregroundStyle(.white.opacity(0.68))
                 .padding(7)
                 .background(Color.black.opacity(0.58))
                 .clipShape(RoundedRectangle(cornerRadius: 3))
@@ -64,6 +100,7 @@ struct PanoramaCanvas: View {
                         .font(.system(size: 12))
                         .foregroundStyle(.white.opacity(0.75))
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 7) {
                     Text("全景预览")
@@ -73,8 +110,10 @@ struct PanoramaCanvas: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.48))
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
     }
 }
