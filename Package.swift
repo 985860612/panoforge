@@ -7,6 +7,31 @@ let homebrewPrefix = FileManager.default.fileExists(atPath: "/opt/homebrew")
     ? "/opt/homebrew"
     : "/usr/local"
 
+func commandOutput(_ executable: String, _ arguments: [String]) -> String {
+    let process = Process()
+    let output = Pipe()
+    process.executableURL = URL(fileURLWithPath: executable)
+    process.arguments = arguments
+    process.standardOutput = output
+    try! process.run()
+    process.waitUntilExit()
+    return String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)!
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+let clangPath = commandOutput("/usr/bin/xcrun", ["--find", "clang++"])
+let compilerInclude = URL(fileURLWithPath: clangPath)
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .appendingPathComponent("include/c++/v1")
+    .path
+let sdkInclude = URL(fileURLWithPath: commandOutput("/usr/bin/xcrun", ["--show-sdk-path"]))
+    .appendingPathComponent("usr/include/c++/v1")
+    .path
+let standardLibraryInclude = FileManager.default.fileExists(
+    atPath: URL(fileURLWithPath: compilerInclude).appendingPathComponent("chrono").path
+) ? compilerInclude : sdkInclude
+
 let package = Package(
     name: "PanoForge",
     // SwiftUI APIs used by the app are available on macOS 14 and later.
@@ -24,7 +49,7 @@ let package = Package(
                     "-I\(homebrewPrefix)/opt/libraw/include",
                     "-I\(homebrewPrefix)/opt/opencv/include/opencv5",
                     "-isystem",
-                    "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1"
+                    standardLibraryInclude
                 ])
             ],
             linkerSettings: [
@@ -57,7 +82,7 @@ let package = Package(
             cxxSettings: [
                 .unsafeFlags([
                     "-isystem",
-                    "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/c++/v1"
+                    standardLibraryInclude
                 ])
             ]
         )
