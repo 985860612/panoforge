@@ -1,5 +1,7 @@
 # PanoForge
 
+[中文](README.md) | [English](README.en.md)
+
 PanoForge 是一个开源的 macOS 原生 RAW 全景拼接工具，使用 SwiftUI、OpenCV 和 LibRaw 构建。它把快速代理预览与原尺寸 16 位导出分开处理，并在重叠区域优先采用局部更清晰的照片。
 
 > 当前是早期开发版本：适合本地构建、真实样片验证和参与开发，暂未提供签名安装包。
@@ -20,12 +22,12 @@ PanoForge 是一个开源的 macOS 原生 RAW 全景拼接工具，使用 SwiftU
 
 ## 系统要求
 
-- macOS 26 或更高版本
-- Xcode Command Line Tools，Swift 6.1 或更高版本
+- macOS 14 Sonoma 或更高版本
+- Xcode Command Line Tools，Swift 6.0 或更高版本
 - [Homebrew](https://brew.sh/)
 - 建议 Apple Silicon Mac；大尺寸原始画质拼接需要较多内存
 
-当前最低系统版本由 Homebrew 的 OpenCV 5 构建目标决定。界面本身没有依赖 macOS 26 专属 API。
+PanoForge 的源码部署目标是 macOS 14。OpenCV 和 LibRaw 会由 Homebrew 在本机安装；如果旧系统没有对应的预编译 bottle，Homebrew 可能从源码构建依赖，因此首次安装会明显更久。不要把高版本 macOS 上的 Homebrew 动态库直接复制到旧系统使用。
 
 ## 安装与运行
 
@@ -105,7 +107,7 @@ swift run PanoForge
 
 ## 参与项目
 
-请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。安全漏洞请按 [SECURITY.md](SECURITY.md) 私密报告，不要直接创建公开 Issue。
+请阅读[中文贡献指南](CONTRIBUTING.md)或 [English contributing guide](CONTRIBUTING.en.md)。安全漏洞请按 [SECURITY.md](SECURITY.md) 私密报告，不要直接创建公开 Issue。
 
 ## 许可证
 

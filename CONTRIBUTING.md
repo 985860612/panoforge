@@ -1,12 +1,14 @@
 # 参与贡献
 
+[中文](CONTRIBUTING.md) | [English](CONTRIBUTING.en.md)
+
 感谢你愿意改进 PanoForge。错误报告、真实相机样片验证、性能数据、文档和代码贡献都很有价值。
 
 ## 开发环境
 
 - Apple Silicon 或 Intel Mac
-- macOS 26 或更高版本
-- Xcode Command Line Tools（Swift 6.1 或更高版本）
+- macOS 14 Sonoma 或更高版本
+- Xcode Command Line Tools（Swift 6.0 或更高版本）
 - Homebrew
 
 安装依赖并验证项目：

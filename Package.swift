@@ -1,4 +1,4 @@
-// swift-tools-version: 6.1
+// swift-tools-version: 6.0
 
 import PackageDescription
 import Foundation
@@ -9,8 +9,8 @@ let homebrewPrefix = FileManager.default.fileExists(atPath: "/opt/homebrew")
 
 let package = Package(
     name: "PanoForge",
-    // Homebrew's current OpenCV 5 bottle targets macOS 26.
-    platforms: [.macOS("26.0")],
+    // SwiftUI APIs used by the app are available on macOS 14 and later.
+    platforms: [.macOS("14.0")],
     products: [
         .executable(name: "PanoForge", targets: ["PanoForge"]),
         .executable(name: "PanoCoreSmoke", targets: ["PanoCoreSmoke"])
