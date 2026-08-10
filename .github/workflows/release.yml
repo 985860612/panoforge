@@ -1,0 +1,44 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build macOS 14 arm64 release
+    runs-on: macos-14
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+      SWIFT_BUILD_JOBS: "2"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Select Swift 6 toolchain
+        run: sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer
+
+      - name: Install native dependencies
+        run: brew install libraw opencv cmake dylibbundler
+
+      - name: Validate source
+        run: ./scripts/check.sh
+
+      - name: Build app bundle
+        run: ./scripts/package-release.sh "${GITHUB_REF_NAME#v}" "$GITHUB_RUN_NUMBER"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/PanoForge-*.dmg \
+            dist/PanoForge-*.zip \
+            dist/PanoForge-*-SHA256SUMS.txt \
+            --title "PanoForge $GITHUB_REF_NAME" \
+            --generate-notes
