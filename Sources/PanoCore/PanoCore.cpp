@@ -4,7 +4,6 @@
 #include <opencv2/core.hpp>
 #include <opencv2/core/ocl.hpp>
 #include <opencv2/calib3d.hpp>
-#include <opencv2/geometry/2d.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/stitching.hpp>
@@ -1636,7 +1635,7 @@ int stitch_paths_advanced(
 }  // namespace
 
 extern "C" const char *pf_core_version(void) {
-    return "0.5.3";
+    return "0.5.4";
 }
 
 extern "C" int pf_probe_image(
