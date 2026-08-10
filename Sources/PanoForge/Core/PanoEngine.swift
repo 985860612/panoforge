@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import os
 import PanoCore
 
@@ -62,6 +63,71 @@ private func cancelBridge(_ context: UnsafeMutableRawPointer?) -> Int32 {
     guard let context else { return 0 }
     let control = Unmanaged<RenderControl>.fromOpaque(context).takeUnretainedValue()
     return control.isCancelled() ? 1 : 0
+}
+
+private func embedFirstPhotoMetadata(from sourceURL: URL, into outputURL: URL) throws {
+    guard let photoSource = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
+          let photoProperties = CGImageSourceCopyPropertiesAtIndex(
+              photoSource, 0, nil
+          ) as? [CFString: Any] else {
+        throw PanoEngineError.coreFailure("无法读取第一张照片的拍摄信息")
+    }
+    guard let panoramaSource = CGImageSourceCreateWithURL(outputURL as CFURL, nil),
+          let panoramaType = CGImageSourceGetType(panoramaSource),
+          var mergedProperties = CGImageSourceCopyPropertiesAtIndex(
+              panoramaSource, 0, nil
+          ) as? [CFString: Any] else {
+        throw PanoEngineError.coreFailure("无法打开全景图以写入照片信息")
+    }
+
+    let metadataGroups: [CFString] = [
+        kCGImagePropertyTIFFDictionary,
+        kCGImagePropertyExifDictionary,
+        kCGImagePropertyExifAuxDictionary,
+        kCGImagePropertyGPSDictionary,
+        kCGImagePropertyIPTCDictionary
+    ]
+    for groupKey in metadataGroups {
+        guard var sourceGroup = photoProperties[groupKey] as? [CFString: Any] else {
+            continue
+        }
+        if groupKey == kCGImagePropertyTIFFDictionary {
+            sourceGroup.removeValue(forKey: kCGImagePropertyTIFFOrientation)
+        } else if groupKey == kCGImagePropertyExifDictionary {
+            sourceGroup.removeValue(forKey: kCGImagePropertyExifPixelXDimension)
+            sourceGroup.removeValue(forKey: kCGImagePropertyExifPixelYDimension)
+        }
+        if let outputGroup = mergedProperties[groupKey] as? [CFString: Any] {
+            sourceGroup.merge(outputGroup) { _, outputValue in outputValue }
+        }
+        mergedProperties[groupKey] = sourceGroup
+    }
+
+    // The panorama keeps its own geometry regardless of orientation metadata in the source RAW.
+    mergedProperties[kCGImagePropertyOrientation] = 1
+
+    let temporaryURL = outputURL.deletingLastPathComponent()
+        .appendingPathComponent(".panoforge-metadata-\(UUID().uuidString)")
+        .appendingPathExtension(outputURL.pathExtension)
+    var replaced = false
+    defer {
+        if !replaced {
+            try? FileManager.default.removeItem(at: temporaryURL)
+        }
+    }
+    guard let destination = CGImageDestinationCreateWithURL(
+        temporaryURL as CFURL, panoramaType, 1, nil
+    ) else {
+        throw PanoEngineError.coreFailure("无法创建带照片信息的导出文件")
+    }
+    CGImageDestinationAddImageFromSource(
+        destination, panoramaSource, 0, mergedProperties as CFDictionary
+    )
+    guard CGImageDestinationFinalize(destination) else {
+        throw PanoEngineError.coreFailure("写入第一张照片的拍摄信息失败")
+    }
+    _ = try FileManager.default.replaceItemAt(outputURL, withItemAt: temporaryURL)
+    replaced = true
 }
 
 actor PanoEngine {
@@ -139,6 +205,17 @@ actor PanoEngine {
                 }
                 try? FileManager.default.removeItem(at: outputURL)
                 throw PanoEngineError.coreFailure(message)
+            }
+            if request.quality == .original, let firstPhoto = request.photos.first {
+                Task { @MainActor in
+                    control.progress(0.995, "正在写入第一张照片的拍摄信息")
+                }
+                do {
+                    try embedFirstPhotoMetadata(from: firstPhoto.url, into: outputURL)
+                } catch {
+                    try? FileManager.default.removeItem(at: outputURL)
+                    throw error
+                }
             }
             return PanoramaRenderResult(
                 url: outputURL,
