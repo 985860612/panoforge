@@ -7,16 +7,17 @@
 ## 开发环境
 
 - Apple Silicon 或 Intel Mac
-- macOS 14 Sonoma 或更高版本
+- macOS 15 Sequoia 或更高版本
 - Xcode Command Line Tools（Swift 6.0 或更高版本）
 - Homebrew
 
 安装依赖并验证项目：
 
 ```bash
-brew install libraw opencv cmake
+brew install libraw cmake ninja
 git clone https://github.com/985860612/panoforge.git
 cd panoforge
+./scripts/build-opencv.sh
 ./scripts/check.sh
 ```
 

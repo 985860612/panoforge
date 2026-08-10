@@ -6,16 +6,17 @@ Thank you for helping improve PanoForge. Bug reports, real-camera sample validat
 
 ## Development environment
 
-- macOS 14 Sonoma or later
+- macOS 15 Sequoia or later
 - Xcode Command Line Tools with Swift 6.0 or later
 - Homebrew
 
 Install the dependencies and validate the project:
 
 ```bash
-brew install libraw opencv cmake
+brew install libraw cmake ninja
 git clone https://github.com/985860612/panoforge.git
 cd panoforge
+./scripts/build-opencv.sh
 ./scripts/check.sh
 ```
 
