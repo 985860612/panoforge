@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.5.1}"
+VERSION="${1:-0.5.5}"
 BUILD_NUMBER="${2:-${GITHUB_RUN_NUMBER:-1}}"
 ARCH="$(uname -m)"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,7 +22,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for command_name in brew swift sips iconutil dylibbundler codesign ditto hdiutil rg; do
+for command_name in brew swift sips iconutil dylibbundler codesign ditto hdiutil grep; do
   command -v "$command_name" >/dev/null || {
     echo "缺少打包命令: $command_name" >&2
     exit 1
@@ -132,7 +132,7 @@ done < <(find "$CONTENTS/MacOS" "$FRAMEWORKS" -type f -print0)
 echo "已内置 $(find "$FRAMEWORKS" -type f | wc -l | tr -d ' ') 个动态库"
 
 if find "$CONTENTS/MacOS" "$FRAMEWORKS" -type f -print0 | \
-  xargs -0 otool -L 2>/dev/null | rg -q '/opt/homebrew|/usr/local'; then
+  xargs -0 otool -L 2>/dev/null | grep -Eq '/opt/homebrew|/usr/local'; then
   echo "应用包仍包含 Homebrew 绝对动态库路径" >&2
   exit 1
 fi
