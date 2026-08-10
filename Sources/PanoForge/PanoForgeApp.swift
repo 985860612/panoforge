@@ -16,6 +16,7 @@ struct PanoForgeApp: App {
         WindowGroup("PanoForge") {
             ContentView()
         }
+        .defaultSize(width: 1440, height: 900)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) { }

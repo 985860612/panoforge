@@ -22,9 +22,6 @@ struct PanoRenderRequest: Sendable {
     let preferSharpRegions: Bool
     let quality: PanoramaRenderQuality
     let format: PanoramaOutputFormat
-    let yawDegrees: Double
-    let pitchDegrees: Double
-    let rollDegrees: Double
     let cropPercent: Double
     let fanPercent: Double
     let centerBulgePercent: Double
@@ -105,9 +102,6 @@ actor PanoEngine {
                 seamless_tone: request.seamlessTone ? 1 : 0,
                 prefer_sharp_regions: request.preferSharpRegions ? 1 : 0,
                 render_quality: request.quality.rawValue,
-                yaw_degrees: request.yawDegrees,
-                pitch_degrees: request.pitchDegrees,
-                roll_degrees: request.rollDegrees,
                 crop_percent: request.cropPercent,
                 fan_percent: request.fanPercent,
                 center_bulge_percent: request.centerBulgePercent,

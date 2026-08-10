@@ -91,9 +91,6 @@ struct PreviewBaseCache {
     int projection = PFProjectionCylindrical;
     int seamless_tone = 0;
     int prefer_sharp_regions = 0;
-    double yaw_degrees = 0;
-    double pitch_degrees = 0;
-    double roll_degrees = 0;
     cv::Mat panorama;
     cv::Mat coverage_mask;
     int selected_image_count = 0;
@@ -165,10 +162,7 @@ std::optional<CachedPreviewBase> cached_preview_base(
         !same_sources(preview_base_cache->sources, sources) ||
         preview_base_cache->projection != options.projection ||
         preview_base_cache->seamless_tone != options.seamless_tone ||
-        preview_base_cache->prefer_sharp_regions != options.prefer_sharp_regions ||
-        preview_base_cache->yaw_degrees != options.yaw_degrees ||
-        preview_base_cache->pitch_degrees != options.pitch_degrees ||
-        preview_base_cache->roll_degrees != options.roll_degrees) {
+        preview_base_cache->prefer_sharp_regions != options.prefer_sharp_regions) {
         return std::nullopt;
     }
     return CachedPreviewBase{
@@ -204,9 +198,6 @@ void cache_preview_base(
     updated->projection = options.projection;
     updated->seamless_tone = options.seamless_tone;
     updated->prefer_sharp_regions = options.prefer_sharp_regions;
-    updated->yaw_degrees = options.yaw_degrees;
-    updated->pitch_degrees = options.pitch_degrees;
-    updated->roll_degrees = options.roll_degrees;
     updated->panorama = panorama.clone();
     updated->coverage_mask = coverage_mask.clone();
     updated->selected_image_count = selected_image_count;
@@ -1014,40 +1005,6 @@ cv::Ptr<cv::Stitcher> make_configured_stitcher(const PFStitchOptions &options) {
     return stitcher;
 }
 
-cv::Mat global_rotation(const PFStitchOptions &options) {
-    const double radians = CV_PI / 180.0;
-    const double yaw = options.yaw_degrees * radians;
-    const double pitch = options.pitch_degrees * radians;
-    const double roll = options.roll_degrees * radians;
-    const cv::Matx33d rotate_y(
-        std::cos(yaw), 0, std::sin(yaw),
-        0, 1, 0,
-        -std::sin(yaw), 0, std::cos(yaw)
-    );
-    const cv::Matx33d rotate_x(
-        1, 0, 0,
-        0, std::cos(pitch), -std::sin(pitch),
-        0, std::sin(pitch), std::cos(pitch)
-    );
-    const cv::Matx33d rotate_z(
-        std::cos(roll), -std::sin(roll), 0,
-        std::sin(roll), std::cos(roll), 0,
-        0, 0, 1
-    );
-    return cv::Mat(rotate_z * rotate_x * rotate_y);
-}
-
-cv::Mat adjusted_rotation(
-    const cv::detail::CameraParams &camera,
-    const cv::Mat &rotation
-) {
-    cv::Mat source;
-    camera.R.convertTo(source, CV_64F);
-    cv::Mat adjusted = rotation * source;
-    adjusted.convertTo(adjusted, CV_32F);
-    return adjusted;
-}
-
 cv::Mat scaled_camera_matrix(const cv::detail::CameraParams &camera, double aspect) {
     cv::Mat matrix = camera.K();
     matrix.at<double>(0, 0) *= aspect;
@@ -1098,11 +1055,10 @@ WarpPlan make_warp_plan(
     plan.rotations.reserve(cameras.size());
     plan.corners.reserve(cameras.size());
     plan.sizes.reserve(cameras.size());
-    const cv::Mat rotation = global_rotation(options);
-
     for (size_t index = 0; index < cameras.size(); ++index) {
         cv::Mat matrix = scaled_camera_matrix(cameras[index], aspects[index]);
-        cv::Mat adjusted = adjusted_rotation(cameras[index], rotation);
+        cv::Mat adjusted;
+        cameras[index].R.convertTo(adjusted, CV_32F);
         const cv::Rect region = plan.warper->warpRoi(
             source_sizes[index], matrix, adjusted
         );
@@ -1154,11 +1110,7 @@ void validate_camera_topology(
         aspects.push_back(1.0 / safe_work_scale);
     }
 
-    PFStitchOptions neutral_options = options;
-    neutral_options.yaw_degrees = 0;
-    neutral_options.pitch_degrees = 0;
-    neutral_options.roll_degrees = 0;
-    const WarpPlan plan = make_warp_plan(source_sizes, cameras, aspects, neutral_options);
+    const WarpPlan plan = make_warp_plan(source_sizes, cameras, aspects, options);
 
     cv::Rect canvas;
     long double total_warped_area = 0;

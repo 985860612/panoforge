@@ -3,6 +3,7 @@ import SwiftUI
 let panoAccent = Color(red: 0.063, green: 0.725, blue: 0.506)
 
 struct FlatButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
     var primary = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -17,6 +18,7 @@ struct FlatButtonStyle: ButtonStyle {
                     .stroke(primary ? panoAccent : Color(nsColor: .separatorColor), lineWidth: 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 3))
+            .opacity(isEnabled ? 1 : 0.45)
     }
 }
 
