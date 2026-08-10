@@ -28,6 +28,7 @@ struct InspectorPanel: View {
                 }
                 .padding(12)
             }
+            .scrollIndicators(.hidden)
 
             Divider()
             VStack(spacing: 8) {
@@ -38,48 +39,57 @@ struct InspectorPanel: View {
                     Button("取消当前操作") { model.cancelProcessing() }
                         .buttonStyle(FlatButtonStyle())
                         .frame(maxWidth: .infinity)
+                    Text(model.statusText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Button("生成预览") { model.stitch() }
-                        .buttonStyle(FlatButtonStyle(primary: true))
-                        .disabled(!model.canStitch)
-                        .frame(maxWidth: .infinity)
                     if model.panoramaURL != nil {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("输出格式")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.secondary)
+                            Text("原始画质导出")
+                                .font(.system(size: 11, weight: .semibold))
                             HStack(spacing: 5) {
                                 ForEach(PanoramaOutputFormat.allCases) { format in
                                     Button(format.title) { model.outputFormat = format }
                                         .buttonStyle(FlatButtonStyle(primary: model.outputFormat == format))
                                 }
+                                Spacer(minLength: 4)
+                                Button("导出") {
+                                    model.exportPanorama()
+                                }
+                                .buttonStyle(FlatButtonStyle(primary: true))
+                                .disabled(!model.canExport)
                             }
+                            Text(exportDetail)
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-
-                        Button("导出") {
-                            model.exportPanorama()
-                        }
-                        .buttonStyle(FlatButtonStyle())
-                        .disabled(!model.canExport)
-                        .frame(maxWidth: .infinity)
+                    } else {
+                        Text(model.statusText)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                if let description = model.panoramaDescription {
-                    Text(description)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-                Text(model.statusText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             .padding(10)
         }
         .frame(width: 340)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var exportDetail: String {
+        switch model.outputFormat {
+        case .jpeg:
+            "原始尺寸 RAW 渲染，写入首张照片信息；JPEG 为 8 位"
+        case .png, .tiff:
+            "原始尺寸 RAW 渲染，写入首张照片信息；保留 16 位 RGB"
+        }
     }
 
     private var sourceSection: some View {
@@ -123,6 +133,10 @@ struct InspectorPanel: View {
                         .buttonStyle(FlatButtonStyle())
                         .disabled(model.isProcessing)
                 }
+                Spacer(minLength: 4)
+                Button("生成预览") { model.stitch() }
+                    .buttonStyle(FlatButtonStyle(primary: true))
+                    .disabled(!model.canStitch)
             }
         }
     }
