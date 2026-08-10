@@ -13,6 +13,9 @@ let opencvInclude = ["opencv5", "opencv4"]
             atPath: URL(fileURLWithPath: $0).appendingPathComponent("opencv2/core.hpp").path
         )
     } ?? "\(homebrewPrefix)/opt/opencv/include/opencv4"
+let usesOpenCV5 = opencvInclude.hasSuffix("/opencv5")
+let opencvFeaturesLibrary = usesOpenCV5 ? "opencv_features" : "opencv_features2d"
+let opencvCalibrationLibrary = usesOpenCV5 ? "opencv_calib" : "opencv_calib3d"
 
 func commandOutput(_ executable: String, _ arguments: [String]) -> String {
     let process = Process()
@@ -72,8 +75,8 @@ let package = Package(
                 .linkedLibrary("opencv_stitching"),
                 .linkedLibrary("opencv_imgcodecs"),
                 .linkedLibrary("opencv_imgproc"),
-                .linkedLibrary("opencv_features"),
-                .linkedLibrary("opencv_calib"),
+                .linkedLibrary(opencvFeaturesLibrary),
+                .linkedLibrary(opencvCalibrationLibrary),
                 .linkedLibrary("opencv_core"),
                 .linkedLibrary("c++")
             ]
