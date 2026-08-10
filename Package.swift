@@ -6,6 +6,13 @@ import Foundation
 let homebrewPrefix = FileManager.default.fileExists(atPath: "/opt/homebrew")
     ? "/opt/homebrew"
     : "/usr/local"
+let opencvInclude = ["opencv5", "opencv4"]
+    .map { "\(homebrewPrefix)/opt/opencv/include/\($0)" }
+    .first {
+        FileManager.default.fileExists(
+            atPath: URL(fileURLWithPath: $0).appendingPathComponent("opencv2/core.hpp").path
+        )
+    } ?? "\(homebrewPrefix)/opt/opencv/include/opencv4"
 
 func commandOutput(_ executable: String, _ arguments: [String]) -> String {
     let process = Process()
@@ -47,7 +54,7 @@ let package = Package(
             cxxSettings: [
                 .unsafeFlags([
                     "-I\(homebrewPrefix)/opt/libraw/include",
-                    "-I\(homebrewPrefix)/opt/opencv/include/opencv5",
+                    "-I\(opencvInclude)",
                     "-isystem",
                     standardLibraryInclude
                 ])
