@@ -2,9 +2,11 @@
 
 [中文](README.md) | [English](README.en.md)
 
+<img src="Assets/AppIcon.png" width="128" alt="PanoForge icon">
+
 PanoForge is an open-source, native macOS panorama stitcher built with SwiftUI, OpenCV, and LibRaw. It separates fast proxy previews from full-resolution 16-bit exports and prefers locally sharper source images in overlapping regions.
 
-> PanoForge is currently an early development build intended for local compilation, real-world image testing, and contributions. Signed application bundles are not available yet.
+> PanoForge is currently an early development build. GitHub provides an ad-hoc signed, non-notarized Apple Silicon download, and the application can also be built from source.
 
 ## Features
 
@@ -29,7 +31,15 @@ PanoForge is an open-source, native macOS panorama stitcher built with SwiftUI, 
 
 The source deployment target is macOS 14. OpenCV and LibRaw are installed locally through Homebrew. If a prebuilt bottle is unavailable for an older macOS release, Homebrew may build the dependency from source, making the initial installation considerably slower. Do not copy Homebrew dynamic libraries built on a newer macOS release to an older system.
 
-## Install and run
+## Download a release
+
+1. Open [GitHub Releases](https://github.com/985860612/panoforge/releases) and download the latest `macos-arm64.dmg`.
+2. Open the DMG and drag `PanoForge.app` into `Applications`.
+3. On first launch, right-click the application in Finder and choose **Open**. If macOS still blocks it, open **System Settings → Privacy & Security** and confirm that you want to open PanoForge.
+
+The release targets Apple Silicon and requires macOS 14 or later. OpenCV, LibRaw, and their runtime dependencies are bundled, so Homebrew is not required. ZIP and SHA-256 checksum files are also attached to each release. The application is not signed with an Apple Developer ID or notarized yet, so macOS displays a security warning.
+
+## Build from source
 
 ### 1. Install the developer tools
 

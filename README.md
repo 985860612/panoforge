@@ -2,9 +2,11 @@
 
 [中文](README.md) | [English](README.en.md)
 
+<img src="Assets/AppIcon.png" width="128" alt="PanoForge 图标">
+
 PanoForge 是一个开源的 macOS 原生 RAW 全景拼接工具，使用 SwiftUI、OpenCV 和 LibRaw 构建。它把快速代理预览与原尺寸 16 位导出分开处理，并在重叠区域优先采用局部更清晰的照片。
 
-> 当前是早期开发版本：适合本地构建、真实样片验证和参与开发，暂未提供签名安装包。
+> 当前是早期开发版本。GitHub 提供临时签名但未经 Apple 公证的 Apple Silicon 安装包，也可以从源码构建。
 
 ## 功能
 
@@ -29,7 +31,15 @@ PanoForge 是一个开源的 macOS 原生 RAW 全景拼接工具，使用 SwiftU
 
 PanoForge 的源码部署目标是 macOS 14。OpenCV 和 LibRaw 会由 Homebrew 在本机安装；如果旧系统没有对应的预编译 bottle，Homebrew 可能从源码构建依赖，因此首次安装会明显更久。不要把高版本 macOS 上的 Homebrew 动态库直接复制到旧系统使用。
 
-## 安装与运行
+## 下载发行版
+
+1. 打开 [GitHub Releases](https://github.com/985860612/panoforge/releases)，下载最新的 `macos-arm64.dmg`。
+2. 打开 DMG，把 `PanoForge.app` 拖入 `Applications`。
+3. 第一次启动时，在 Finder 中右键应用并选择“打开”。如果仍被拦截，进入“系统设置 → 隐私与安全性”，确认打开 PanoForge。
+
+发行包面向 Apple Silicon，最低需要 macOS 14，并已内置 OpenCV、LibRaw 及运行依赖，不需要另外安装 Homebrew。下载页同时提供 ZIP 和 SHA-256 校验文件。当前发行包未经 Apple Developer ID 签名和公证，因此 macOS 会显示安全提醒。
+
+## 从源码构建
 
 ### 1. 安装开发工具
 
