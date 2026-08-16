@@ -39,7 +39,7 @@ final class WorkspaceModel: ObservableObject {
     var panoramaDescription: String? {
         guard let panoramaInfo else { return nil }
         let megapixels = Double(panoramaInfo.width * panoramaInfo.height) / 1_000_000
-        return "\(panoramaInfo.width) × \(panoramaInfo.height) · \(String(format: "%.1f", megapixels)) MP · \(panoramaInfo.bitsPerChannel) 位"
+        return "\(panoramaInfo.width) × \(panoramaInfo.height) · \(String(format: "%.1f", megapixels)) MP · \(panoramaInfo.bitsPerChannel) 位 · \(panoramaInfo.selectedImageCount) 张关键帧 / \(photos.count) 张源片"
     }
 
     func importPhotos() {
