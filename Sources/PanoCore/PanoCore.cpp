@@ -71,6 +71,7 @@ struct SourceSignature {
 
 struct CameraAnalysisCache {
     std::vector<SourceSignature> sources;
+    int projection = PFProjectionCylindrical;
     std::vector<std::string> selected_paths;
     std::vector<std::string> active_paths;
     std::vector<cv::detail::CameraParams> cameras;
@@ -561,7 +562,48 @@ std::vector<size_t> select_sequence_keyframe_indices(
         }
         selected.push_back(best_index);
     }
+    // Sharpness selection must not trim the ends of the photographed sweep.
+    selected.front() = 0;
+    selected.back() = frames.size() - 1;
     return selected;
+}
+
+std::vector<size_t> select_uniform_sequence_keyframe_indices(
+    const std::vector<SourceFrame> &frames,
+    size_t maximum_count
+) {
+    std::vector<size_t> selected;
+    if (frames.size() <= maximum_count || maximum_count < 2) {
+        selected.resize(frames.size());
+        std::iota(selected.begin(), selected.end(), 0);
+        return selected;
+    }
+
+    selected.reserve(maximum_count);
+    for (size_t index = 0; index + 1 < maximum_count; ++index) {
+        selected.push_back(index * frames.size() / maximum_count);
+    }
+    selected.push_back(frames.size() - 1);
+    return selected;
+}
+
+std::optional<std::vector<SourceFrame>> frames_for_paths(
+    const std::vector<SourceFrame> &frames,
+    const std::vector<std::string> &paths
+) {
+    std::vector<SourceFrame> matches;
+    matches.reserve(paths.size());
+    for (const std::string &path : paths) {
+        const auto match = std::find_if(
+            frames.begin(), frames.end(),
+            [&path](const SourceFrame &frame) { return frame.path == path; }
+        );
+        if (match == frames.end()) {
+            return std::nullopt;
+        }
+        matches.push_back(*match);
+    }
+    return matches;
 }
 
 void normalize_global_exposure(cv::Mat &panorama) {
@@ -1005,6 +1047,32 @@ cv::Ptr<cv::Stitcher> make_configured_stitcher(const PFStitchOptions &options) {
     return stitcher;
 }
 
+struct CameraEstimate {
+    cv::Stitcher::Status status = cv::Stitcher::ERR_NEED_MORE_IMGS;
+    std::vector<int> component;
+    std::vector<cv::detail::CameraParams> cameras;
+    double work_scale = 1.0;
+};
+
+CameraEstimate estimate_camera_component(
+    const std::vector<cv::Mat> &proxies,
+    const PFStitchOptions &options
+) {
+    cv::Ptr<cv::Stitcher> stitcher = make_configured_stitcher(options);
+    CameraEstimate estimate;
+    estimate.status = stitcher->estimateTransform(proxies);
+    if (estimate.status != cv::Stitcher::OK) {
+        return estimate;
+    }
+    estimate.component = stitcher->component();
+    estimate.cameras = stitcher->cameras();
+    estimate.work_scale = stitcher->workScale();
+    if (estimate.component.size() != estimate.cameras.size()) {
+        throw std::runtime_error("Camera estimator returned inconsistent component data");
+    }
+    return estimate;
+}
+
 cv::Mat scaled_camera_matrix(const cv::detail::CameraParams &camera, double aspect) {
     cv::Mat matrix = camera.K();
     matrix.at<double>(0, 0) *= aspect;
@@ -1307,19 +1375,22 @@ int stitch_paths_advanced(
     const std::vector<size_t> selected_indices = select_sequence_keyframe_indices(frames, 16);
     std::vector<SourceFrame> selected;
     std::vector<cv::Mat> selected_proxies;
-    selected.reserve(selected_indices.size());
-    selected_proxies.reserve(selected_indices.size());
-    for (size_t index : selected_indices) {
-        selected.push_back(frames[index]);
-        selected_proxies.push_back(frames[index].proxy);
-    }
-    frames.clear();
-
     std::vector<std::string> selected_paths;
-    selected_paths.reserve(selected.size());
-    for (const SourceFrame &frame : selected) {
-        selected_paths.push_back(frame.path);
-    }
+    const auto select_indices = [&](const std::vector<size_t> &indices) {
+        selected.clear();
+        selected_proxies.clear();
+        selected_paths.clear();
+        selected.reserve(indices.size());
+        selected_proxies.reserve(indices.size());
+        selected_paths.reserve(indices.size());
+        for (size_t index : indices) {
+            selected.push_back(frames[index]);
+            selected_proxies.push_back(frames[index].proxy);
+            selected_paths.push_back(frames[index].path);
+        }
+    };
+    select_indices(selected_indices);
+
     std::vector<SourceFrame> active;
     std::vector<cv::detail::CameraParams> cameras;
     double work_scale = 1.0;
@@ -1327,21 +1398,21 @@ int stitch_paths_advanced(
     {
         std::lock_guard<std::mutex> lock(camera_cache_mutex);
         if (camera_cache != nullptr &&
-            camera_cache->selected_paths == selected_paths &&
+            camera_cache->projection == options.projection &&
             same_sources(camera_cache->sources, input_signatures)) {
-            cameras = camera_cache->cameras;
-            work_scale = camera_cache->work_scale;
-            active.reserve(camera_cache->active_paths.size());
-            for (const std::string &path : camera_cache->active_paths) {
-                const auto match = std::find_if(
-                    selected.begin(), selected.end(),
-                    [&path](const SourceFrame &frame) { return frame.path == path; }
-                );
-                if (match == selected.end()) {
-                    active.clear();
-                    break;
+            const auto cached_selected = frames_for_paths(frames, camera_cache->selected_paths);
+            const auto cached_active = frames_for_paths(frames, camera_cache->active_paths);
+            if (cached_selected.has_value() && cached_active.has_value()) {
+                selected = *cached_selected;
+                selected_proxies.clear();
+                selected_paths = camera_cache->selected_paths;
+                selected_proxies.reserve(selected.size());
+                for (const SourceFrame &frame : selected) {
+                    selected_proxies.push_back(frame.proxy);
                 }
-                active.push_back(*match);
+                active = *cached_active;
+                cameras = camera_cache->cameras;
+                work_scale = camera_cache->work_scale;
             }
             reused_camera_cache = active.size() == cameras.size() && cameras.size() >= 2;
         }
@@ -1351,34 +1422,46 @@ int stitch_paths_advanced(
         reporter.update(0.38, "正在复用预览相机参数");
     } else {
         reporter.update(0.24, "正在匹配重叠区域");
-        cv::Ptr<cv::Stitcher> stitcher = make_configured_stitcher(options);
-        const cv::Stitcher::Status estimate_status = stitcher->estimateTransform(selected_proxies);
-        if (estimate_status != cv::Stitcher::OK) {
+        CameraEstimate estimate = estimate_camera_component(selected_proxies, options);
+        const bool primary_complete = estimate.status == cv::Stitcher::OK &&
+            estimate.component.size() == selected.size();
+        if (!primary_complete) {
+            reporter.update(0.30, "关键帧匹配不完整，正在均匀重试");
+            select_indices(select_uniform_sequence_keyframe_indices(frames, 12));
+            estimate = estimate_camera_component(selected_proxies, options);
+        }
+        if (estimate.status != cv::Stitcher::OK) {
             throw std::runtime_error(
-                "Camera estimation failed with OpenCV status " + std::to_string(estimate_status)
+                "Camera estimation could not connect the full photo sequence after uniform retry "
+                "(OpenCV status " + std::to_string(estimate.status) + ")"
             );
         }
-
-        const std::vector<int> component = stitcher->component();
-        cameras = stitcher->cameras();
-        if (component.size() != cameras.size() || cameras.size() < 2) {
-            throw std::runtime_error("Not enough consistently matched images for panorama rendering");
+        if (estimate.component.size() != selected.size()) {
+            throw std::runtime_error(
+                "Only " + std::to_string(estimate.component.size()) + " of " +
+                std::to_string(selected.size()) +
+                " keyframes matched after uniform retry; no partial panorama was written"
+            );
         }
+        cameras = std::move(estimate.cameras);
         active.clear();
-        active.reserve(component.size());
-        for (int source_index : component) {
+        active.reserve(estimate.component.size());
+        for (int source_index : estimate.component) {
             if (source_index < 0 || static_cast<size_t>(source_index) >= selected.size()) {
                 throw std::runtime_error("Invalid image component returned by camera estimator");
             }
             active.push_back(selected[static_cast<size_t>(source_index)]);
         }
-        work_scale = stitcher->workScale();
+        work_scale = estimate.work_scale;
     }
+
+    frames.clear();
 
     validate_camera_topology(active, cameras, work_scale, options);
     if (!reused_camera_cache) {
         auto updated_cache = std::make_unique<CameraAnalysisCache>();
         updated_cache->sources = input_signatures;
+        updated_cache->projection = options.projection;
         updated_cache->selected_paths = selected_paths;
         updated_cache->cameras = cameras;
         updated_cache->work_scale = work_scale;
