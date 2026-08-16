@@ -270,6 +270,12 @@ struct InspectorPanel: View {
                     .font(.system(size: 10))
                     .foregroundStyle(panoAccent)
             }
+            FlatCheckRow(
+                title: "保留完整画布",
+                detail: "关闭自动裁边并停用边缘裁剪，为 Photoshop 后期保留更多调整空间",
+                isOn: $model.preserveFullCanvas,
+                onChanged: model.preserveFullCanvasChanged
+            )
             GeometrySlider(
                 title: "边缘裁剪",
                 value: $model.cropPercent,
@@ -277,6 +283,8 @@ struct InspectorPanel: View {
                 suffix: "%",
                 onChanged: model.markGeometryChanged
             )
+            .disabled(model.preserveFullCanvas)
+            .opacity(model.preserveFullCanvas ? 0.45 : 1)
             GeometrySlider(
                 title: "扇形弧度",
                 value: $model.fanPercent,

@@ -1723,8 +1723,10 @@ void apply_output_geometry(
         edge_anchoring
     );
     apply_fan_curve(panorama, coverage_mask, options.fan_percent, edge_anchoring);
-    crop_to_valid_coverage(panorama, coverage_mask);
-    crop_by_percent(panorama, options.crop_percent);
+    if (options.preserve_full_canvas == 0) {
+        crop_to_valid_coverage(panorama, coverage_mask);
+        crop_by_percent(panorama, options.crop_percent);
+    }
 }
 
 void fill_render_info(

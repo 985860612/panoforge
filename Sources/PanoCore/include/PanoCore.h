@@ -37,6 +37,7 @@ typedef struct PFStitchOptions {
     double fan_percent;
     double center_bulge_percent;
     int edge_anchoring;
+    int preserve_full_canvas;
 } PFStitchOptions;
 
 typedef struct PFRenderInfo {
