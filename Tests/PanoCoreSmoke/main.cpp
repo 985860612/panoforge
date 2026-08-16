@@ -20,6 +20,24 @@ void count_progress(double, const char *, void *context) {
     static_cast<CancellationState *>(context)->progress_calls += 1;
 }
 
+void print_candidate(
+    int candidate_index,
+    int candidate_count,
+    int photo_index,
+    int photo_count,
+    const char *path,
+    double confidence,
+    double coverage,
+    void *
+) {
+    if (photo_index == 0) {
+        std::cout << "CANDIDATE " << candidate_index + 1 << "/" << candidate_count
+                  << " photos=" << photo_count << " confidence=" << confidence
+                  << " coverage=" << coverage << "\n";
+    }
+    std::cout << "  " << (path ? path : "") << "\n";
+}
+
 int cancel_after_progress(void *context) {
     return static_cast<CancellationState *>(context)->progress_calls >= 3 ? 1 : 0;
 }
@@ -47,6 +65,15 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    std::memset(error, 0, sizeof(error));
+    const int discovery_validation = pf_discover_panorama_sets(
+        nullptr, 0, nullptr, nullptr, nullptr, nullptr, error, sizeof(error)
+    );
+    if (discovery_validation == 0 || std::strstr(error, "three input") == nullptr) {
+        std::cerr << "Discovery input validation smoke test failed\n";
+        return 1;
+    }
+
     if (argc == 4 && std::strcmp(argv[1], "--preview") == 0) {
         std::memset(error, 0, sizeof(error));
         int preview_result = 1;
@@ -59,6 +86,29 @@ int main(int argc, char **argv) {
             return 1;
         }
         std::cout << "Wrote preview to " << argv[3] << "\n";
+        return 0;
+    }
+
+    if (argc >= 5 && std::strcmp(argv[1], "--discover") == 0) {
+        std::vector<const char *> inputs;
+        for (int index = 2; index < argc; ++index) {
+            inputs.push_back(argv[index]);
+        }
+        std::memset(error, 0, sizeof(error));
+        const int discovery_result = pf_discover_panorama_sets(
+            inputs.data(),
+            inputs.size(),
+            &print_candidate,
+            &print_progress,
+            nullptr,
+            nullptr,
+            error,
+            sizeof(error)
+        );
+        if (discovery_result != 0) {
+            std::cerr << "Panorama discovery failed: " << error << "\n";
+            return 1;
+        }
         return 0;
     }
 

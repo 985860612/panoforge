@@ -54,6 +54,17 @@ typedef void (*PFProgressCallback)(
 
 typedef int (*PFCancelCallback)(void *context);
 
+typedef void (*PFPanoramaCandidateCallback)(
+    int candidate_index,
+    int candidate_count,
+    int photo_index,
+    int photo_count,
+    const char *path,
+    double confidence,
+    double coverage,
+    void *context
+);
+
 const char *pf_core_version(void);
 
 int pf_probe_image(
@@ -110,6 +121,17 @@ int pf_stitch_files_ex(
     const char *output_path,
     const PFStitchOptions *options,
     PFRenderInfo *render_info,
+    PFProgressCallback progress_callback,
+    PFCancelCallback cancel_callback,
+    void *callback_context,
+    char *error,
+    size_t error_capacity
+);
+
+int pf_discover_panorama_sets(
+    const char *const *input_paths,
+    size_t input_count,
+    PFPanoramaCandidateCallback candidate_callback,
     PFProgressCallback progress_callback,
     PFCancelCallback cancel_callback,
     void *callback_context,

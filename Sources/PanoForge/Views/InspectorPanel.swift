@@ -13,6 +13,10 @@ struct InspectorPanel: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     sourceSection
+                    if !model.panoramaCandidates.isEmpty {
+                        Divider()
+                        candidateSection
+                    }
                     Divider()
                     projectionSection
                     Divider()
@@ -121,22 +125,83 @@ struct InspectorPanel: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: 3))
 
-            HStack(spacing: 7) {
-                Button(model.photos.isEmpty ? "导入照片" : "添加照片") {
-                    model.importPhotos()
-                }
-                .buttonStyle(FlatButtonStyle(primary: true))
-                .disabled(model.isProcessing)
+            VStack(spacing: 7) {
+                HStack(spacing: 7) {
+                    Button(model.photos.isEmpty ? "导入照片" : "添加照片") {
+                        model.importPhotos()
+                    }
+                    .buttonStyle(FlatButtonStyle(primary: true))
+                    .disabled(model.isProcessing)
 
-                if !model.photos.isEmpty {
-                    Button("清空") { model.removeAll() }
+                    Button("扫描文件夹") { model.scanFolder() }
                         .buttonStyle(FlatButtonStyle())
                         .disabled(model.isProcessing)
+
+                    if !model.photos.isEmpty {
+                        Button("清空") { model.removeAll() }
+                            .buttonStyle(FlatButtonStyle())
+                            .disabled(model.isProcessing)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 4)
-                Button("生成预览") { model.stitch() }
-                    .buttonStyle(FlatButtonStyle(primary: true))
-                    .disabled(!model.canStitch)
+                HStack {
+                    Text("同名 RAW + HIF 只扫描一次")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Button("生成预览") { model.stitch() }
+                        .buttonStyle(FlatButtonStyle(primary: true))
+                        .disabled(!model.canStitch)
+                }
+            }
+        }
+    }
+
+    private var candidateSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionTitle(text: "候选全景集")
+            Text("依据画面重叠、单向镜头轨迹和覆盖范围筛选；拍摄时间不作为判定依据。")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(Array(model.panoramaCandidates.enumerated()), id: \.element.id) { index, candidate in
+                let selected = candidate.photos == model.photos
+                Button {
+                    model.useCandidate(candidate)
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text("全景 \(index + 1)")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("\(candidate.photos.count) 张")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text("可信度 \(Int(candidate.confidence * 100))%")
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(selected ? panoAccent : .secondary)
+                        }
+                        Text(candidate.fileRange)
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Text("视野扩展 \(candidate.coverage, specifier: "%.1f")×")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(selected ? panoAccent.opacity(0.08) : Color(nsColor: .controlBackgroundColor))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 3)
+                            .stroke(selected ? panoAccent : Color(nsColor: .separatorColor), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isProcessing)
             }
         }
     }

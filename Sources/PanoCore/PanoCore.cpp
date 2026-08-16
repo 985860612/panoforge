@@ -4,6 +4,7 @@
 #include <opencv2/core.hpp>
 #include <opencv2/core/ocl.hpp>
 #include <opencv2/calib3d.hpp>
+#include <opencv2/features2d.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/stitching.hpp>
@@ -101,6 +102,30 @@ struct CachedPreviewBase {
     cv::Mat panorama;
     cv::Mat coverage_mask;
     int selected_image_count = 0;
+};
+
+struct DiscoveryFrame {
+    std::string path;
+    unsigned shot_order = 0;
+    float focal_length = 0;
+    int orientation = 0;
+    cv::Size image_size;
+    std::vector<cv::KeyPoint> keypoints;
+    cv::Mat descriptors;
+};
+
+struct DiscoveryEdge {
+    bool valid = false;
+    cv::Point2d motion;
+    int inliers = 0;
+    double inlier_ratio = 0;
+};
+
+struct DiscoveryCandidate {
+    size_t begin = 0;
+    size_t end = 0;
+    double confidence = 0;
+    double coverage = 0;
 };
 
 std::mutex camera_cache_mutex;
@@ -229,6 +254,9 @@ bool is_raw_extension(const std::string &path) {
            extension == ".rw2" || extension == ".orf";
 }
 
+cv::Mat to_eight_bit(const cv::Mat &source);
+void limit_longest_edge(cv::Mat &image, int maximum_edge);
+
 cv::Mat decode_raw(const std::string &path, bool half_size) {
     auto processor = std::make_unique<LibRaw>();
     processor->imgdata.params.use_camera_wb = 1;
@@ -272,6 +300,370 @@ cv::Mat decode_raw(const std::string &path, bool half_size) {
         cv::cvtColor(source, bgr, cv::COLOR_RGBA2BGR);
     }
     return bgr.clone();
+}
+
+cv::Mat processed_thumbnail_to_bgr(const libraw_processed_image_t &processed) {
+    if (processed.type == LIBRAW_IMAGE_JPEG) {
+        const cv::Mat encoded(
+            1,
+            static_cast<int>(processed.data_size),
+            CV_8U,
+            const_cast<unsigned char *>(processed.data)
+        );
+        cv::Mat decoded = cv::imdecode(encoded, cv::IMREAD_COLOR);
+        if (decoded.empty()) {
+            throw std::runtime_error("RAW embedded JPEG thumbnail could not be decoded");
+        }
+        return decoded;
+    }
+    if (processed.type != LIBRAW_IMAGE_BITMAP || processed.colors < 3) {
+        throw std::runtime_error("RAW file does not contain a supported embedded thumbnail");
+    }
+
+    const int depth = processed.bits == 16 ? CV_16U : CV_8U;
+    cv::Mat source(
+        processed.height,
+        processed.width,
+        CV_MAKETYPE(depth, processed.colors),
+        const_cast<unsigned char *>(processed.data)
+    );
+    cv::Mat bgr;
+    if (processed.colors == 3) {
+        cv::cvtColor(source, bgr, cv::COLOR_RGB2BGR);
+    } else {
+        cv::cvtColor(source, bgr, cv::COLOR_RGBA2BGR);
+    }
+    return to_eight_bit(bgr.clone());
+}
+
+DiscoveryFrame analyze_discovery_frame(const std::string &path) {
+    DiscoveryFrame frame;
+    frame.path = path;
+    cv::Mat image;
+    if (is_raw_extension(path)) {
+        auto processor = std::make_unique<LibRaw>();
+        int result = processor->open_file(path.c_str());
+        if (result != LIBRAW_SUCCESS) {
+            throw std::runtime_error(std::string("RAW open failed: ") + libraw_strerror(result));
+        }
+        frame.shot_order = processor->imgdata.other.shot_order;
+        frame.focal_length = processor->imgdata.other.focal_len;
+        frame.orientation = processor->imgdata.sizes.flip;
+        result = processor->unpack_thumb();
+        if (result != LIBRAW_SUCCESS) {
+            throw std::runtime_error(
+                std::string("RAW thumbnail unpack failed: ") + libraw_strerror(result)
+            );
+        }
+        libraw_processed_image_t *processed = processor->dcraw_make_mem_thumb(&result);
+        if (processed == nullptr || result != LIBRAW_SUCCESS) {
+            throw std::runtime_error(
+                std::string("RAW thumbnail creation failed: ") + libraw_strerror(result)
+            );
+        }
+        std::unique_ptr<libraw_processed_image_t, decltype(&LibRaw::dcraw_clear_mem)>
+            guard(processed, &LibRaw::dcraw_clear_mem);
+        image = processed_thumbnail_to_bgr(*processed);
+    } else {
+        image = cv::imread(path, cv::IMREAD_COLOR);
+        if (image.empty()) {
+            throw std::runtime_error("Unsupported discovery image: " + path);
+        }
+    }
+
+    limit_longest_edge(image, 720);
+    frame.image_size = image.size();
+    cv::Mat gray;
+    cv::cvtColor(image, gray, cv::COLOR_BGR2GRAY);
+    cv::Ptr<cv::ORB> finder = cv::ORB::create(1800, 1.2f, 8, 31, 0, 2, cv::ORB::HARRIS_SCORE, 31, 10);
+    finder->detectAndCompute(gray, cv::noArray(), frame.keypoints, frame.descriptors);
+    return frame;
+}
+
+std::vector<DiscoveryFrame> analyze_discovery_frames(
+    const std::vector<std::string> &paths,
+    const ProgressReporter &reporter
+) {
+    std::vector<DiscoveryFrame> frames(paths.size());
+    std::atomic<size_t> next_index{0};
+    std::atomic<size_t> completed{0};
+    std::atomic<bool> stopped{false};
+    std::mutex error_mutex;
+    std::mutex progress_mutex;
+    std::exception_ptr first_error;
+    const size_t worker_count = std::min<size_t>(
+        paths.size(),
+        std::min<size_t>(4, std::max(1U, std::thread::hardware_concurrency()))
+    );
+    std::vector<std::thread> workers;
+    workers.reserve(worker_count);
+    for (size_t worker = 0; worker < worker_count; ++worker) {
+        workers.emplace_back([&] {
+            try {
+                while (!stopped.load(std::memory_order_relaxed)) {
+                    const size_t index = next_index.fetch_add(1, std::memory_order_relaxed);
+                    if (index >= paths.size()) {
+                        return;
+                    }
+                    try {
+                        frames[index] = analyze_discovery_frame(paths[index]);
+                    } catch (const cv::Exception &) {
+                        frames[index].path = paths[index];
+                    } catch (const std::runtime_error &) {
+                        frames[index].path = paths[index];
+                    }
+                    std::lock_guard<std::mutex> lock(progress_mutex);
+                    const size_t finished = completed.fetch_add(1, std::memory_order_relaxed) + 1;
+                    const size_t progress_stride = std::max<size_t>(1, paths.size() / 100);
+                    if (finished == paths.size() || finished % progress_stride == 0) {
+                        reporter.update(
+                            0.04 + 0.52 * static_cast<double>(finished) / paths.size(),
+                            "正在读取缩略图与视觉特征"
+                        );
+                    }
+                }
+            } catch (...) {
+                stopped.store(true, std::memory_order_relaxed);
+                std::lock_guard<std::mutex> lock(error_mutex);
+                if (first_error == nullptr) {
+                    first_error = std::current_exception();
+                }
+            }
+        });
+    }
+    for (std::thread &worker : workers) {
+        worker.join();
+    }
+    if (first_error != nullptr) {
+        std::rethrow_exception(first_error);
+    }
+    return frames;
+}
+
+DiscoveryEdge match_discovery_pair(
+    const DiscoveryFrame &left,
+    const DiscoveryFrame &right
+) {
+    DiscoveryEdge edge;
+    if (left.descriptors.empty() || right.descriptors.empty()) {
+        return edge;
+    }
+    if (left.orientation != 0 && right.orientation != 0 && left.orientation != right.orientation) {
+        return edge;
+    }
+    if (left.focal_length > 0 && right.focal_length > 0) {
+        const double ratio = std::max(left.focal_length, right.focal_length) /
+            std::min(left.focal_length, right.focal_length);
+        if (ratio > 1.08) {
+            return edge;
+        }
+    }
+
+    std::vector<std::vector<cv::DMatch>> matches;
+    cv::BFMatcher(cv::NORM_HAMMING).knnMatch(left.descriptors, right.descriptors, matches, 2);
+    std::vector<cv::DMatch> good;
+    good.reserve(matches.size());
+    for (const auto &pair : matches) {
+        if (pair.size() == 2 && pair[0].distance < pair[1].distance * 0.72f) {
+            good.push_back(pair[0]);
+        }
+    }
+    if (good.size() < 18) {
+        return edge;
+    }
+
+    std::vector<cv::Point2f> source_points;
+    std::vector<cv::Point2f> target_points;
+    source_points.reserve(good.size());
+    target_points.reserve(good.size());
+    for (const cv::DMatch &match : good) {
+        source_points.push_back(left.keypoints[match.queryIdx].pt);
+        target_points.push_back(right.keypoints[match.trainIdx].pt);
+    }
+    cv::Mat inlier_mask;
+    const cv::Mat homography = cv::findHomography(
+        source_points, target_points, cv::RANSAC, 4.0, inlier_mask
+    );
+    if (homography.empty()) {
+        return edge;
+    }
+    const int inliers = cv::countNonZero(inlier_mask);
+    const double inlier_ratio = static_cast<double>(inliers) / good.size();
+    if (inliers < 14 || inlier_ratio < 0.45) {
+        return edge;
+    }
+
+    std::vector<cv::Point2f> center_source{{
+        left.image_size.width * 0.5f,
+        left.image_size.height * 0.5f
+    }};
+    std::vector<cv::Point2f> center_target;
+    cv::perspectiveTransform(center_source, center_target, homography);
+    if (center_target.empty()) {
+        return edge;
+    }
+    const cv::Point2d motion = center_target.front() - center_source.front();
+    const double diagonal = std::hypot(left.image_size.width, left.image_size.height);
+    const double magnitude = cv::norm(motion);
+    if (!std::isfinite(magnitude) || magnitude > diagonal * 0.9) {
+        return edge;
+    }
+
+    edge.valid = true;
+    edge.motion = motion;
+    edge.inliers = inliers;
+    edge.inlier_ratio = inlier_ratio;
+    return edge;
+}
+
+std::vector<DiscoveryCandidate> build_discovery_candidates(
+    const std::vector<DiscoveryFrame> &frames,
+    const std::vector<DiscoveryEdge> &edges
+) {
+    std::vector<DiscoveryCandidate> candidates;
+    if (frames.size() < 3 || edges.size() + 1 != frames.size()) {
+        return candidates;
+    }
+
+    const auto finish_segment = [&](size_t begin, size_t end) -> std::optional<DiscoveryCandidate> {
+        if (end <= begin + 1) {
+            return std::nullopt;
+        }
+        cv::Point2d net;
+        double path_length = 0;
+        std::vector<int> inlier_counts;
+        for (size_t index = begin; index < end; ++index) {
+            if (!edges[index].valid) {
+                return std::nullopt;
+            }
+            net += edges[index].motion;
+            path_length += cv::norm(edges[index].motion);
+            inlier_counts.push_back(edges[index].inliers);
+        }
+        const double net_length = cv::norm(net);
+        if (path_length <= 0 || net_length <= 0) {
+            return std::nullopt;
+        }
+        const double efficiency = net_length / path_length;
+        const cv::Point2d axis = net * (1.0 / net_length);
+        const cv::Size size = frames[begin].image_size;
+        const double frame_span = std::abs(axis.x) * size.width + std::abs(axis.y) * size.height;
+        const double coverage = frame_span > 0 ? net_length / frame_span : 0;
+        if (coverage < 0.22 || efficiency < 0.82) {
+            return std::nullopt;
+        }
+        const size_t middle = inlier_counts.size() / 2;
+        std::nth_element(
+            inlier_counts.begin(), inlier_counts.begin() + middle, inlier_counts.end()
+        );
+        const double median_inliers = inlier_counts[middle];
+        const double confidence = std::clamp(
+            0.48 + std::min(0.24, coverage * 0.12) +
+                std::min(0.18, median_inliers / 500.0) +
+                std::max(0.0, efficiency - 0.82) * 0.55,
+            0.0,
+            0.99
+        );
+        return DiscoveryCandidate{begin, end, confidence, coverage};
+    };
+
+    size_t segment_begin = 0;
+    cv::Point2d dominant_motion;
+    for (size_t edge_index = 0; edge_index < edges.size(); ++edge_index) {
+        const DiscoveryEdge &edge = edges[edge_index];
+        if (!edge.valid) {
+            if (auto candidate = finish_segment(segment_begin, edge_index)) {
+                candidates.push_back(*candidate);
+            }
+            segment_begin = edge_index + 1;
+            dominant_motion = {};
+            continue;
+        }
+
+        const double dominant_length = cv::norm(dominant_motion);
+        const double motion_length = cv::norm(edge.motion);
+        const bool reversed = dominant_length > 12 && motion_length > 3 &&
+            dominant_motion.dot(edge.motion) / (dominant_length * motion_length) < 0.35;
+        if (reversed) {
+            if (auto candidate = finish_segment(segment_begin, edge_index)) {
+                candidates.push_back(*candidate);
+            }
+            segment_begin = edge_index;
+            dominant_motion = edge.motion;
+        } else {
+            dominant_motion += edge.motion;
+        }
+    }
+    if (auto candidate = finish_segment(segment_begin, frames.size() - 1)) {
+        candidates.push_back(*candidate);
+    }
+    return candidates;
+}
+
+void discover_panorama_sets(
+    const std::vector<std::string> &paths,
+    PFPanoramaCandidateCallback candidate_callback,
+    const ProgressReporter &reporter
+) {
+    reporter.update(0.0, "正在准备照片扫描");
+    std::vector<DiscoveryFrame> frames = analyze_discovery_frames(paths, reporter);
+    frames.erase(
+        std::remove_if(frames.begin(), frames.end(), [](const auto &frame) {
+            return frame.descriptors.empty();
+        }),
+        frames.end()
+    );
+    if (frames.size() < 3) {
+        throw std::runtime_error("Fewer than three readable photos remain after thumbnail analysis");
+    }
+    const bool has_complete_shot_order = std::all_of(
+        frames.begin(), frames.end(), [](const auto &frame) { return frame.shot_order != 0; }
+    );
+    std::stable_sort(frames.begin(), frames.end(), [has_complete_shot_order](const auto &left, const auto &right) {
+        if (has_complete_shot_order && left.shot_order != right.shot_order) {
+            return left.shot_order < right.shot_order;
+        }
+        return left.path < right.path;
+    });
+
+    std::vector<DiscoveryEdge> edges;
+    edges.reserve(frames.size() - 1);
+    const size_t progress_stride = std::max<size_t>(1, (frames.size() - 1) / 100);
+    for (size_t index = 0; index + 1 < frames.size(); ++index) {
+        edges.push_back(match_discovery_pair(frames[index], frames[index + 1]));
+        if (index + 2 == frames.size() || (index + 1) % progress_stride == 0) {
+            reporter.update(
+                0.58 + 0.30 * static_cast<double>(index + 1) / (frames.size() - 1),
+                "正在验证画面重叠与镜头运动"
+            );
+        }
+    }
+
+    reporter.update(0.92, "正在整理候选全景集");
+    std::vector<DiscoveryCandidate> candidates = build_discovery_candidates(frames, edges);
+    candidates.erase(
+        std::remove_if(candidates.begin(), candidates.end(), [](const auto &candidate) {
+            return candidate.confidence < 0.88;
+        }),
+        candidates.end()
+    );
+    for (size_t candidate_index = 0; candidate_index < candidates.size(); ++candidate_index) {
+        const DiscoveryCandidate &candidate = candidates[candidate_index];
+        const int photo_count = static_cast<int>(candidate.end - candidate.begin + 1);
+        for (size_t frame_index = candidate.begin; frame_index <= candidate.end; ++frame_index) {
+            candidate_callback(
+                static_cast<int>(candidate_index),
+                static_cast<int>(candidates.size()),
+                static_cast<int>(frame_index - candidate.begin),
+                photo_count,
+                frames[frame_index].path.c_str(),
+                candidate.confidence,
+                candidate.coverage,
+                reporter.context
+            );
+        }
+    }
+    reporter.update(1.0, "全景集扫描完成");
 }
 
 cv::Mat decode_image_preserve(const std::string &path, bool proxy) {
@@ -1952,6 +2344,48 @@ extern "C" int pf_stitch_files_ex(
             render_info,
             {progress_callback, cancel_callback, callback_context}
         );
+    } catch (const CancelledError &exception) {
+        set_error(error, error_capacity, exception.what());
+        return 4;
+    } catch (const cv::Exception &exception) {
+        set_error(error, error_capacity, exception.what());
+        return 3;
+    } catch (const std::exception &exception) {
+        set_error(error, error_capacity, exception.what());
+        return 2;
+    }
+}
+
+extern "C" int pf_discover_panorama_sets(
+    const char *const *input_paths,
+    size_t input_count,
+    PFPanoramaCandidateCallback candidate_callback,
+    PFProgressCallback progress_callback,
+    PFCancelCallback cancel_callback,
+    void *callback_context,
+    char *error,
+    size_t error_capacity
+) {
+    if (input_paths == nullptr || input_count < 3 || candidate_callback == nullptr) {
+        set_error(error, error_capacity, "At least three input paths and a candidate callback are required");
+        return 1;
+    }
+
+    try {
+        std::vector<std::string> paths;
+        paths.reserve(input_count);
+        for (size_t index = 0; index < input_count; ++index) {
+            if (input_paths[index] == nullptr) {
+                throw std::runtime_error("An input image path is null");
+            }
+            paths.emplace_back(input_paths[index]);
+        }
+        discover_panorama_sets(
+            paths,
+            candidate_callback,
+            {progress_callback, cancel_callback, callback_context}
+        );
+        return 0;
     } catch (const CancelledError &exception) {
         set_error(error, error_capacity, exception.what());
         return 4;

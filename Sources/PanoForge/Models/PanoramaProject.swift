@@ -77,3 +77,16 @@ struct SourcePhoto: Identifiable, Hashable, Sendable {
     static let rawExtensions: Set<String> = ["arw", "dng", "cr2", "cr3", "nef", "raf", "rw2", "orf"]
     static let supportedExtensions: Set<String> = rawExtensions.union(["jpg", "jpeg", "png", "tif", "tiff"])
 }
+
+struct PanoramaCandidate: Identifiable, Sendable {
+    let id: String
+    let photos: [SourcePhoto]
+    let confidence: Double
+    let coverage: Double
+
+    var fileRange: String {
+        guard let first = photos.first else { return "" }
+        guard let last = photos.last, last != first else { return first.fileName }
+        return "\(first.fileName) – \(last.fileName)"
+    }
+}

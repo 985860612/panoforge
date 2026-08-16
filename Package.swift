@@ -70,6 +70,7 @@ let package = Package(
                 .linkedLibrary("opencv_imgproc"),
                 .linkedLibrary("opencv_features"),
                 .linkedLibrary("opencv_calib"),
+                .linkedLibrary("opencv_geometry"),
                 .linkedLibrary("opencv_core"),
                 .linkedLibrary("c++")
             ]

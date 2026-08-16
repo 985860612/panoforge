@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class WorkspaceModel: ObservableObject {
     @Published var photos: [SourcePhoto] = []
+    @Published var panoramaCandidates: [PanoramaCandidate] = []
     @Published var projection: PanoramaProjection = .cylindrical
     @Published var outputFormat: PanoramaOutputFormat = .tiff
     @Published var seamlessTone = true
@@ -18,11 +19,13 @@ final class WorkspaceModel: ObservableObject {
     @Published private(set) var isGeometryPreviewDirty = false
     @Published var isProcessing = false
     @Published var isExporting = false
+    @Published private(set) var isDiscovering = false
     @Published var progress = 0.0
     @Published var statusText = "导入两张以上具有重叠区域的照片"
     @Published var errorText: String?
 
     private let engine = PanoEngine()
+    private let discovery = PanoramaDiscoveryService()
     private var processingTask: Task<Void, Never>?
     private var renderedCropPercent = 0.0
     private var renderedFanPercent = 0.0
@@ -63,7 +66,57 @@ final class WorkspaceModel: ObservableObject {
             $0.fileName.localizedStandardCompare($1.fileName) == .orderedAscending
         }
         clearPanorama()
+        panoramaCandidates = []
         statusText = photos.count >= 2 ? "已导入 \(photos.count) 张照片，可以生成预览" : "还需要至少一张照片"
+    }
+
+    func scanFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "扫描文件夹中的全景集"
+        panel.prompt = "开始扫描"
+        panel.allowsMultipleSelection = false
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        guard panel.runModal() == .OK, let directory = panel.url else { return }
+
+        let scanPhotos = discoverablePhotos(in: directory)
+        guard scanPhotos.count >= 3 else {
+            errorText = "该文件夹中没有足够的 RAW、JPEG、PNG 或 TIFF 照片"
+            return
+        }
+
+        panoramaCandidates = []
+        beginProcessing(exporting: false, status: "正在扫描 \(scanPhotos.count) 张照片")
+        isDiscovering = true
+        processingTask = Task {
+            do {
+                panoramaCandidates = try await discovery.discover(
+                    photos: scanPhotos
+                ) { [weak self] value, stage in
+                    self?.progress = value
+                    self?.statusText = stage
+                }
+                if panoramaCandidates.isEmpty {
+                    statusText = "扫描完成，未发现画面连续且运动方向稳定的全景集"
+                } else {
+                    statusText = "发现 \(panoramaCandidates.count) 组候选全景，选择一组后生成预览"
+                }
+            } catch PanoEngineError.cancelled {
+                statusText = "扫描已取消"
+            } catch {
+                errorText = error.localizedDescription
+                statusText = "扫描失败"
+            }
+            finishProcessing()
+        }
+    }
+
+    func useCandidate(_ candidate: PanoramaCandidate) {
+        guard !isProcessing else { return }
+        photos = candidate.photos
+        clearPanorama()
+        errorText = nil
+        statusText = "已选择 \(photos.count) 张照片，可以生成预览"
     }
 
     func remove(_ photo: SourcePhoto) {
@@ -74,6 +127,7 @@ final class WorkspaceModel: ObservableObject {
 
     func removeAll() {
         photos.removeAll()
+        panoramaCandidates = []
         clearPanorama()
         errorText = nil
         statusText = "导入两张以上具有重叠区域的照片"
@@ -145,7 +199,11 @@ final class WorkspaceModel: ObservableObject {
     func cancelProcessing() {
         guard isProcessing else { return }
         statusText = "正在取消…"
-        Task { await engine.cancel() }
+        if isDiscovering {
+            Task { await discovery.cancel() }
+        } else {
+            Task { await engine.cancel() }
+        }
     }
 
     func resetGeometry() {
@@ -193,7 +251,42 @@ final class WorkspaceModel: ObservableObject {
         progress = 0
         isProcessing = false
         isExporting = false
+        isDiscovering = false
         processingTask = nil
+    }
+
+    private func discoverablePhotos(in directory: URL) -> [SourcePhoto] {
+        let resourceKeys: [URLResourceKey] = [.isRegularFileKey]
+        guard let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: resourceKeys,
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else { return [] }
+
+        let allExtensions = SourcePhoto.supportedExtensions.union(["hif", "heif"])
+        var variants: [String: [URL]] = [:]
+        for case let url as URL in enumerator {
+            let values = try? url.resourceValues(forKeys: Set(resourceKeys))
+            guard values?.isRegularFile == true else { continue }
+            let fileExtension = url.pathExtension.lowercased()
+            guard allExtensions.contains(fileExtension) else { continue }
+            let key = url.deletingPathExtension().path.lowercased()
+            variants[key, default: []].append(url)
+        }
+
+        let rawPriority = ["arw", "dng", "cr3", "cr2", "nef", "raf", "rw2", "orf"]
+        let renderedPriority = ["tiff", "tif", "png", "jpeg", "jpg"]
+        let priorities = rawPriority + renderedPriority
+        return variants.values.compactMap { urls in
+            for fileExtension in priorities {
+                if let url = urls.first(where: { $0.pathExtension.lowercased() == fileExtension }) {
+                    return SourcePhoto(url: url)
+                }
+            }
+            return nil
+        }.sorted {
+            $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending
+        }
     }
 
     private func clearPanorama() {
