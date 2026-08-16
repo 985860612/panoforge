@@ -422,10 +422,15 @@ std::vector<SourceFrame> decode_proxy_frames(
     std::exception_ptr first_error;
 
     const unsigned int available_threads = std::max(1U, std::thread::hardware_concurrency());
-    const size_t worker_count = std::min<size_t>(
-        paths.size(),
-        std::min<size_t>(4, available_threads)
-    );
+    const bool contains_raw = std::any_of(paths.begin(), paths.end(), [](const auto &path) {
+        return is_raw_extension(path);
+    });
+    // Homebrew LibRaw uses OpenMP internally. Running several LibRaw processors at once
+    // makes their copy_bayer critical sections contend and can leave every worker spinning.
+    // Keep one outer RAW decoder and let LibRaw use the available cores itself.
+    const size_t worker_count = contains_raw
+        ? 1
+        : std::min<size_t>(paths.size(), std::min<size_t>(4, available_threads));
     std::vector<std::thread> workers;
     workers.reserve(worker_count);
     for (size_t worker = 0; worker < worker_count; ++worker) {
@@ -444,9 +449,14 @@ std::vector<SourceFrame> decode_proxy_frames(
                     std::lock_guard<std::mutex> report_lock(progress_mutex);
                     const size_t finished =
                         completed.fetch_add(1, std::memory_order_relaxed) + 1;
+                    const std::string count_detail = " · " + std::to_string(finished) +
+                        " / " + std::to_string(paths.size());
                     reporter.update(
                         0.02 + 0.20 * static_cast<double>(finished) / paths.size(),
-                        cache_hit ? "正在读取代理缓存" : "正在并行解码代理图"
+                        (cache_hit
+                            ? "正在读取代理缓存"
+                            : contains_raw ? "正在解码 RAW 代理图" : "正在并行解码代理图") +
+                            count_detail
                     );
                 }
             } catch (...) {
