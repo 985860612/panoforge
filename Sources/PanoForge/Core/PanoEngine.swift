@@ -163,69 +163,73 @@ actor PanoEngine {
         activeControl = control
         defer { activeControl = nil }
 
-        return try await Task.detached(priority: .userInitiated) {
-            var options = PFStitchOptions(
-                projection: request.projection.rawValue,
-                seamless_tone: request.seamlessTone ? 1 : 0,
-                prefer_sharp_regions: request.preferSharpRegions ? 1 : 0,
-                render_quality: request.quality.rawValue,
-                crop_percent: request.cropPercent,
-                fan_percent: request.fanPercent,
-                center_bulge_percent: request.centerBulgePercent,
-                edge_anchoring: request.edgeAnchoring ? 1 : 0,
-                preserve_full_canvas: request.preserveFullCanvas ? 1 : 0
-            )
-            var info = PFRenderInfo()
-            var errorBuffer = [CChar](repeating: 0, count: 2048)
-            let context = Unmanaged.passUnretained(control).toOpaque()
-            let result: Int32 = manifestURL.path.withCString { manifestPath in
-                outputURL.path.withCString { outputPath in
-                    errorBuffer.withUnsafeMutableBufferPointer { error in
-                        pf_stitch_manifest_ex(
-                            manifestPath,
-                            outputPath,
-                            &options,
-                            &info,
-                            progressBridge,
-                            cancelBridge,
-                            context,
-                            error.baseAddress,
-                            error.count
-                        )
+        return try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                var options = PFStitchOptions(
+                    projection: request.projection.rawValue,
+                    seamless_tone: request.seamlessTone ? 1 : 0,
+                    prefer_sharp_regions: request.preferSharpRegions ? 1 : 0,
+                    render_quality: request.quality.rawValue,
+                    crop_percent: request.cropPercent,
+                    fan_percent: request.fanPercent,
+                    center_bulge_percent: request.centerBulgePercent,
+                    edge_anchoring: request.edgeAnchoring ? 1 : 0,
+                    preserve_full_canvas: request.preserveFullCanvas ? 1 : 0
+                )
+                var info = PFRenderInfo()
+                var errorBuffer = [CChar](repeating: 0, count: 2048)
+                let context = Unmanaged.passUnretained(control).toOpaque()
+                let result: Int32 = manifestURL.path.withCString { manifestPath in
+                    outputURL.path.withCString { outputPath in
+                        errorBuffer.withUnsafeMutableBufferPointer { error in
+                            pf_stitch_manifest_ex(
+                                manifestPath,
+                                outputPath,
+                                &options,
+                                &info,
+                                progressBridge,
+                                cancelBridge,
+                                context,
+                                error.baseAddress,
+                                error.count
+                            )
+                        }
                     }
                 }
-            }
 
-            if result == 4 || control.isCancelled() {
-                try? FileManager.default.removeItem(at: outputURL)
-                throw PanoEngineError.cancelled
-            }
-            guard result == 0 else {
-                let message = errorBuffer.withUnsafeBufferPointer { buffer in
-                    guard let baseAddress = buffer.baseAddress else { return "未知拼接错误" }
-                    return String(cString: baseAddress)
-                }
-                try? FileManager.default.removeItem(at: outputURL)
-                throw PanoEngineError.coreFailure(message)
-            }
-            if request.quality == .original, let firstPhoto = request.photos.first {
-                Task { @MainActor in
-                    control.progress(0.995, "正在写入第一张照片的拍摄信息")
-                }
-                do {
-                    try embedFirstPhotoMetadata(from: firstPhoto.url, into: outputURL)
-                } catch {
+                if result == 4 || control.isCancelled() {
                     try? FileManager.default.removeItem(at: outputURL)
-                    throw error
+                    throw PanoEngineError.cancelled
                 }
-            }
-            return PanoramaRenderResult(
-                url: outputURL,
-                width: Int(info.width),
-                height: Int(info.height),
-                bitsPerChannel: Int(info.bits_per_channel),
-                selectedImageCount: Int(info.selected_image_count)
-            )
-        }.value
+                guard result == 0 else {
+                    let message = errorBuffer.withUnsafeBufferPointer { buffer in
+                        guard let baseAddress = buffer.baseAddress else { return "未知拼接错误" }
+                        return String(cString: baseAddress)
+                    }
+                    try? FileManager.default.removeItem(at: outputURL)
+                    throw PanoEngineError.coreFailure(message)
+                }
+                if request.quality == .original, let firstPhoto = request.photos.first {
+                    Task { @MainActor in
+                        control.progress(0.995, "正在写入第一张照片的拍摄信息")
+                    }
+                    do {
+                        try embedFirstPhotoMetadata(from: firstPhoto.url, into: outputURL)
+                    } catch {
+                        try? FileManager.default.removeItem(at: outputURL)
+                        throw error
+                    }
+                }
+                return PanoramaRenderResult(
+                    url: outputURL,
+                    width: Int(info.width),
+                    height: Int(info.height),
+                    bitsPerChannel: Int(info.bits_per_channel),
+                    selectedImageCount: Int(info.selected_image_count)
+                )
+            }.value
+        } onCancel: {
+            control.cancel()
+        }
     }
 }

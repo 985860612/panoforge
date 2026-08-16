@@ -28,12 +28,14 @@ final class WorkspaceModel: ObservableObject {
     private let engine = PanoEngine()
     private let discovery = PanoramaDiscoveryService()
     private var processingTask: Task<Void, Never>?
+    private var lastScannedDirectory: URL?
     private var renderedCropPercent = 0.0
     private var renderedFanPercent = 0.0
     private var renderedCenterBulgePercent = 0.0
     private var renderedPreserveFullCanvas = false
 
     var canStitch: Bool { photos.count >= 2 && !isProcessing }
+    var canGenerateAllPreviews: Bool { !panoramaCandidates.isEmpty && !isProcessing }
     var canExport: Bool { panoramaURL != nil && !isProcessing }
     var previewCropDelta: Double {
         guard !preserveFullCanvas,
@@ -84,6 +86,7 @@ final class WorkspaceModel: ObservableObject {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         guard panel.runModal() == .OK, let directory = panel.url else { return }
+        lastScannedDirectory = directory
 
         let scanPhotos = discoverablePhotos(in: directory)
         guard scanPhotos.count >= 3 else {
@@ -105,7 +108,7 @@ final class WorkspaceModel: ObservableObject {
                 if panoramaCandidates.isEmpty {
                     statusText = "扫描完成，未发现画面连续且运动方向稳定的全景集"
                 } else {
-                    statusText = "发现 \(panoramaCandidates.count) 组候选全景，选择一组后生成预览"
+                    statusText = "发现 \(panoramaCandidates.count) 组候选全景，可选择一组或生成全部预览"
                 }
             } catch PanoEngineError.cancelled {
                 statusText = "扫描已取消"
@@ -167,6 +170,66 @@ final class WorkspaceModel: ObservableObject {
         }
     }
 
+    func stitchAllCandidates() {
+        guard canGenerateAllPreviews else { return }
+        let panel = NSOpenPanel()
+        panel.title = "选择全部预览图的保存文件夹"
+        panel.prompt = "生成全部预览"
+        panel.allowsMultipleSelection = false
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = lastScannedDirectory
+        guard panel.runModal() == .OK, let directory = panel.url else { return }
+
+        let candidates = panoramaCandidates
+        let requests = candidates.map {
+            makeRequest(quality: .preview, format: .jpeg, photos: $0.photos)
+        }
+        let destinations = candidates.enumerated().map { index, candidate in
+            uniquePreviewURL(in: directory, candidate: candidate, index: index)
+        }
+        let total = candidates.count
+        beginProcessing(exporting: false, status: "正在生成第 1 / \(total) 组预览")
+        processingTask = Task {
+            var generated: [URL] = []
+            var failures: [String] = []
+            var wasCancelled = false
+
+            for index in candidates.indices {
+                if Task.isCancelled {
+                    wasCancelled = true
+                    break
+                }
+                do {
+                    let result = try await engine.render(
+                        request: requests[index],
+                        destination: destinations[index]
+                    ) { [weak self] value, stage in
+                        self?.progress = (Double(index) + value) / Double(total)
+                        self?.statusText = "第 \(index + 1) / \(total) 组 · \(stage)"
+                    }
+                    generated.append(result.url)
+                } catch PanoEngineError.cancelled {
+                    wasCancelled = true
+                    break
+                } catch {
+                    failures.append("全景 \(index + 1)：\(error.localizedDescription)")
+                }
+            }
+
+            if wasCancelled {
+                statusText = "批量预览已取消，已生成 \(generated.count) / \(total) 组"
+            } else if failures.isEmpty {
+                statusText = "已生成全部 \(generated.count) 组预览到 \(directory.lastPathComponent)"
+            } else {
+                statusText = "已生成 \(generated.count) / \(total) 组预览到 \(directory.lastPathComponent)"
+                errorText = "有 \(failures.count) 组生成失败：\(failures.prefix(3).joined(separator: "；"))"
+            }
+            finishProcessing()
+        }
+    }
+
     func exportPanorama() {
         guard canExport else { return }
         let panel = NSSavePanel()
@@ -206,6 +269,7 @@ final class WorkspaceModel: ObservableObject {
     func cancelProcessing() {
         guard isProcessing else { return }
         statusText = "正在取消…"
+        processingTask?.cancel()
         if isDiscovering {
             Task { await discovery.cancel() }
         } else {
@@ -238,10 +302,11 @@ final class WorkspaceModel: ObservableObject {
 
     private func makeRequest(
         quality: PanoramaRenderQuality,
-        format: PanoramaOutputFormat
+        format: PanoramaOutputFormat,
+        photos requestPhotos: [SourcePhoto]? = nil
     ) -> PanoRenderRequest {
         PanoRenderRequest(
-            photos: photos,
+            photos: requestPhotos ?? photos,
             projection: projection,
             seamlessTone: seamlessTone,
             preferSharpRegions: preferSharpRegions,
@@ -253,6 +318,25 @@ final class WorkspaceModel: ObservableObject {
             edgeAnchoring: edgeAnchoring,
             preserveFullCanvas: preserveFullCanvas
         )
+    }
+
+    private func uniquePreviewURL(
+        in directory: URL,
+        candidate: PanoramaCandidate,
+        index: Int
+    ) -> URL {
+        let first = candidate.photos.first?.url.deletingPathExtension().lastPathComponent ?? "start"
+        let last = candidate.photos.last?.url.deletingPathExtension().lastPathComponent ?? "end"
+        let baseName = String(format: "panorama-%02d-%@-%@", index + 1, first, last)
+        var destination = directory.appendingPathComponent(baseName).appendingPathExtension("jpg")
+        var copyIndex = 2
+        while FileManager.default.fileExists(atPath: destination.path) {
+            destination = directory
+                .appendingPathComponent("\(baseName)-\(copyIndex)")
+                .appendingPathExtension("jpg")
+            copyIndex += 1
+        }
+        return destination
     }
 
     private func beginProcessing(exporting: Bool, status: String) {
