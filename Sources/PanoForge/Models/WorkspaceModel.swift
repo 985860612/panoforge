@@ -14,6 +14,7 @@ final class WorkspaceModel: ObservableObject {
     @Published var fanPercent = 0.0
     @Published var centerBulgePercent = 0.0
     @Published var edgeAnchoring = true
+    @Published var preserveFullCanvas = false
     @Published var panoramaURL: URL?
     @Published var panoramaInfo: PanoramaRenderResult?
     @Published private(set) var isGeometryPreviewDirty = false
@@ -30,10 +31,15 @@ final class WorkspaceModel: ObservableObject {
     private var renderedCropPercent = 0.0
     private var renderedFanPercent = 0.0
     private var renderedCenterBulgePercent = 0.0
+    private var renderedPreserveFullCanvas = false
 
     var canStitch: Bool { photos.count >= 2 && !isProcessing }
     var canExport: Bool { panoramaURL != nil && !isProcessing }
-    var previewCropDelta: Double { cropPercent - renderedCropPercent }
+    var previewCropDelta: Double {
+        guard !preserveFullCanvas,
+              preserveFullCanvas == renderedPreserveFullCanvas else { return 0 }
+        return cropPercent - renderedCropPercent
+    }
     var previewFanDelta: Double { fanPercent - renderedFanPercent }
     var previewCenterBulgeDelta: Double {
         centerBulgePercent - renderedCenterBulgePercent
@@ -148,6 +154,7 @@ final class WorkspaceModel: ObservableObject {
                 renderedCropPercent = request.cropPercent
                 renderedFanPercent = request.fanPercent
                 renderedCenterBulgePercent = request.centerBulgePercent
+                renderedPreserveFullCanvas = request.preserveFullCanvas
                 isGeometryPreviewDirty = false
                 statusText = "预览完成；调整参数后可重新生成，或导出原始画质"
             } catch PanoEngineError.cancelled {
@@ -211,6 +218,14 @@ final class WorkspaceModel: ObservableObject {
         fanPercent = 0
         centerBulgePercent = 0
         edgeAnchoring = true
+        preserveFullCanvas = false
+        markGeometryChanged()
+    }
+
+    func preserveFullCanvasChanged() {
+        if preserveFullCanvas {
+            cropPercent = 0
+        }
         markGeometryChanged()
     }
 
@@ -235,7 +250,8 @@ final class WorkspaceModel: ObservableObject {
             cropPercent: cropPercent,
             fanPercent: fanPercent,
             centerBulgePercent: centerBulgePercent,
-            edgeAnchoring: edgeAnchoring
+            edgeAnchoring: edgeAnchoring,
+            preserveFullCanvas: preserveFullCanvas
         )
     }
 
@@ -296,6 +312,7 @@ final class WorkspaceModel: ObservableObject {
         renderedCropPercent = 0
         renderedFanPercent = 0
         renderedCenterBulgePercent = 0
+        renderedPreserveFullCanvas = false
     }
 
     private func hasEnoughDiskSpace(for destination: URL) -> Bool {

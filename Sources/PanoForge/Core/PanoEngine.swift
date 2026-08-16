@@ -27,6 +27,7 @@ struct PanoRenderRequest: Sendable {
     let fanPercent: Double
     let centerBulgePercent: Double
     let edgeAnchoring: Bool
+    let preserveFullCanvas: Bool
 }
 
 private final class RenderControl: @unchecked Sendable {
@@ -171,7 +172,8 @@ actor PanoEngine {
                 crop_percent: request.cropPercent,
                 fan_percent: request.fanPercent,
                 center_bulge_percent: request.centerBulgePercent,
-                edge_anchoring: request.edgeAnchoring ? 1 : 0
+                edge_anchoring: request.edgeAnchoring ? 1 : 0,
+                preserve_full_canvas: request.preserveFullCanvas ? 1 : 0
             )
             var info = PFRenderInfo()
             var errorBuffer = [CChar](repeating: 0, count: 2048)
