@@ -159,8 +159,22 @@ struct InspectorPanel: View {
 
     private var candidateSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                SectionTitle(text: "候选全景集")
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    SectionTitle(text: "候选全景集")
+                    if let headerText = model.batchPreviewHeaderText {
+                        Text(headerText)
+                            .font(.system(size: 9))
+                            .foregroundStyle(
+                                model.batchPreviewHeaderHasError
+                                    ? Color(red: 0.86, green: 0.15, blue: 0.15)
+                                    : .secondary
+                            )
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .help(headerText)
+                    }
+                }
                 Spacer()
                 Button("生成全部预览") { model.stitchAllCandidates() }
                     .buttonStyle(FlatButtonStyle(primary: true))
@@ -192,9 +206,25 @@ struct InspectorPanel: View {
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        Text("视野扩展 \(candidate.coverage, specifier: "%.1f")×")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
+                        HStack {
+                            Text("视野扩展 \(candidate.coverage, specifier: "%.1f")×")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if model.batchPreviewCurrentCandidateID == candidate.id {
+                                Text("生成中")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(panoAccent)
+                            } else if model.candidatePreviewURLs[candidate.id] != nil {
+                                Text("预览就绪")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(panoAccent)
+                            } else if model.candidatePreviewErrors[candidate.id] != nil {
+                                Text("生成失败")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(Color(red: 0.86, green: 0.15, blue: 0.15))
+                            }
+                        }
                     }
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -2,6 +2,11 @@ import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
+private struct CandidatePreviewSnapshot {
+    let result: PanoramaRenderResult
+    let request: PanoRenderRequest
+}
+
 @MainActor
 final class WorkspaceModel: ObservableObject {
     @Published var photos: [SourcePhoto] = []
@@ -24,11 +29,16 @@ final class WorkspaceModel: ObservableObject {
     @Published var progress = 0.0
     @Published var statusText = "导入两张以上具有重叠区域的照片"
     @Published var errorText: String?
+    @Published private(set) var candidatePreviewURLs: [String: URL] = [:]
+    @Published private(set) var candidatePreviewErrors: [String: String] = [:]
+    @Published private(set) var batchPreviewCurrentCandidateID: String?
+    @Published private(set) var batchPreviewErrorText: String?
 
     private let engine = PanoEngine()
     private let discovery = PanoramaDiscoveryService()
     private var processingTask: Task<Void, Never>?
-    private var lastScannedDirectory: URL?
+    private var candidatePreviewSnapshots: [String: CandidatePreviewSnapshot] = [:]
+    private var batchPreviewDirectory: URL?
     private var renderedCropPercent = 0.0
     private var renderedFanPercent = 0.0
     private var renderedCenterBulgePercent = 0.0
@@ -37,6 +47,22 @@ final class WorkspaceModel: ObservableObject {
     var canStitch: Bool { photos.count >= 2 && !isProcessing }
     var canGenerateAllPreviews: Bool { !panoramaCandidates.isEmpty && !isProcessing }
     var canExport: Bool { panoramaURL != nil && !isProcessing }
+    var batchPreviewHeaderText: String? {
+        if let batchPreviewErrorText {
+            return batchPreviewErrorText
+        }
+        if batchPreviewCurrentCandidateID != nil {
+            return "已完成 \(candidatePreviewURLs.count) / \(panoramaCandidates.count) 组"
+        }
+        if candidatePreviewURLs.count == panoramaCandidates.count {
+            return "全部 \(candidatePreviewURLs.count) 组预览已就绪，点击卡片直接切换"
+        }
+        if !candidatePreviewURLs.isEmpty {
+            return "已生成 \(candidatePreviewURLs.count) / \(panoramaCandidates.count) 组，点击已就绪卡片直接切换"
+        }
+        return nil
+    }
+    var batchPreviewHeaderHasError: Bool { batchPreviewErrorText != nil }
     var previewCropDelta: Double {
         guard !preserveFullCanvas,
               preserveFullCanvas == renderedPreserveFullCanvas else { return 0 }
@@ -73,6 +99,7 @@ final class WorkspaceModel: ObservableObject {
         photos.sort {
             $0.fileName.localizedStandardCompare($1.fileName) == .orderedAscending
         }
+        clearCandidatePreviews()
         clearPanorama()
         panoramaCandidates = []
         statusText = photos.count >= 2 ? "已导入 \(photos.count) 张照片，可以生成预览" : "还需要至少一张照片"
@@ -86,7 +113,6 @@ final class WorkspaceModel: ObservableObject {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         guard panel.runModal() == .OK, let directory = panel.url else { return }
-        lastScannedDirectory = directory
 
         let scanPhotos = discoverablePhotos(in: directory)
         guard scanPhotos.count >= 3 else {
@@ -94,6 +120,7 @@ final class WorkspaceModel: ObservableObject {
             return
         }
 
+        clearCandidatePreviews()
         panoramaCandidates = []
         beginProcessing(exporting: false, status: "正在扫描 \(scanPhotos.count) 张照片")
         isDiscovering = true
@@ -123,9 +150,14 @@ final class WorkspaceModel: ObservableObject {
     func useCandidate(_ candidate: PanoramaCandidate) {
         guard !isProcessing else { return }
         photos = candidate.photos
-        clearPanorama()
         errorText = nil
-        statusText = "已选择 \(photos.count) 张照片，可以生成预览"
+        if let snapshot = candidatePreviewSnapshots[candidate.id] {
+            displayCandidatePreview(snapshot)
+            statusText = "已切换到该组临时预览；可继续调整或导出原始画质"
+        } else {
+            clearPanorama()
+            statusText = "已选择 \(photos.count) 张照片，可以生成预览"
+        }
     }
 
     func remove(_ photo: SourcePhoto) {
@@ -137,6 +169,7 @@ final class WorkspaceModel: ObservableObject {
     func removeAll() {
         photos.removeAll()
         panoramaCandidates = []
+        clearCandidatePreviews()
         clearPanorama()
         errorText = nil
         statusText = "导入两张以上具有重叠区域的照片"
@@ -159,6 +192,9 @@ final class WorkspaceModel: ObservableObject {
                 renderedCenterBulgePercent = request.centerBulgePercent
                 renderedPreserveFullCanvas = request.preserveFullCanvas
                 isGeometryPreviewDirty = false
+                if let candidate = panoramaCandidates.first(where: { $0.photos == photos }) {
+                    storeCandidatePreview(result, request: request, candidate: candidate)
+                }
                 statusText = "预览完成；调整参数后可重新生成，或导出原始画质"
             } catch PanoEngineError.cancelled {
                 statusText = "操作已取消"
@@ -172,28 +208,33 @@ final class WorkspaceModel: ObservableObject {
 
     func stitchAllCandidates() {
         guard canGenerateAllPreviews else { return }
-        let panel = NSOpenPanel()
-        panel.title = "选择全部预览图的保存文件夹"
-        panel.prompt = "生成全部预览"
-        panel.allowsMultipleSelection = false
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.directoryURL = lastScannedDirectory
-        guard panel.runModal() == .OK, let directory = panel.url else { return }
+        clearCandidatePreviews()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "panoforge-batch-previews-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: false
+            )
+        } catch {
+            batchPreviewErrorText = "无法创建临时预览目录：\(error.localizedDescription)"
+            statusText = "批量预览无法开始"
+            return
+        }
+        batchPreviewDirectory = directory
 
         let candidates = panoramaCandidates
         let requests = candidates.map {
             makeRequest(quality: .preview, format: .jpeg, photos: $0.photos)
         }
         let destinations = candidates.enumerated().map { index, candidate in
-            uniquePreviewURL(in: directory, candidate: candidate, index: index)
+            previewURL(in: directory, candidate: candidate, index: index)
         }
         let total = candidates.count
         beginProcessing(exporting: false, status: "正在生成第 1 / \(total) 组预览")
         processingTask = Task {
-            var generated: [URL] = []
-            var failures: [String] = []
             var wasCancelled = false
 
             for index in candidates.indices {
@@ -201,6 +242,7 @@ final class WorkspaceModel: ObservableObject {
                     wasCancelled = true
                     break
                 }
+                batchPreviewCurrentCandidateID = candidates[index].id
                 do {
                     let result = try await engine.render(
                         request: requests[index],
@@ -209,22 +251,33 @@ final class WorkspaceModel: ObservableObject {
                         self?.progress = (Double(index) + value) / Double(total)
                         self?.statusText = "第 \(index + 1) / \(total) 组 · \(stage)"
                     }
-                    generated.append(result.url)
+                    storeCandidatePreview(
+                        result,
+                        request: requests[index],
+                        candidate: candidates[index]
+                    )
+                    if candidates[index].photos == photos {
+                        displayCandidatePreview(
+                            CandidatePreviewSnapshot(result: result, request: requests[index])
+                        )
+                    }
                 } catch PanoEngineError.cancelled {
                     wasCancelled = true
                     break
                 } catch {
-                    failures.append("全景 \(index + 1)：\(error.localizedDescription)")
+                    candidatePreviewErrors[candidates[index].id] = error.localizedDescription
+                    refreshBatchPreviewErrorText()
                 }
             }
 
+            batchPreviewCurrentCandidateID = nil
+            let generatedCount = candidatePreviewURLs.count
             if wasCancelled {
-                statusText = "批量预览已取消，已生成 \(generated.count) / \(total) 组"
-            } else if failures.isEmpty {
-                statusText = "已生成全部 \(generated.count) 组预览到 \(directory.lastPathComponent)"
+                statusText = "批量预览已取消，已生成 \(generatedCount) / \(total) 组"
+            } else if candidatePreviewErrors.isEmpty {
+                statusText = "已生成全部 \(generatedCount) 组临时预览，点击候选即可切换"
             } else {
-                statusText = "已生成 \(generated.count) / \(total) 组预览到 \(directory.lastPathComponent)"
-                errorText = "有 \(failures.count) 组生成失败：\(failures.prefix(3).joined(separator: "；"))"
+                statusText = "已生成 \(generatedCount) / \(total) 组临时预览"
             }
             finishProcessing()
         }
@@ -320,7 +373,7 @@ final class WorkspaceModel: ObservableObject {
         )
     }
 
-    private func uniquePreviewURL(
+    private func previewURL(
         in directory: URL,
         candidate: PanoramaCandidate,
         index: Int
@@ -328,15 +381,64 @@ final class WorkspaceModel: ObservableObject {
         let first = candidate.photos.first?.url.deletingPathExtension().lastPathComponent ?? "start"
         let last = candidate.photos.last?.url.deletingPathExtension().lastPathComponent ?? "end"
         let baseName = String(format: "panorama-%02d-%@-%@", index + 1, first, last)
-        var destination = directory.appendingPathComponent(baseName).appendingPathExtension("jpg")
-        var copyIndex = 2
-        while FileManager.default.fileExists(atPath: destination.path) {
-            destination = directory
-                .appendingPathComponent("\(baseName)-\(copyIndex)")
-                .appendingPathExtension("jpg")
-            copyIndex += 1
+        return directory.appendingPathComponent(baseName).appendingPathExtension("jpg")
+    }
+
+    private func storeCandidatePreview(
+        _ result: PanoramaRenderResult,
+        request: PanoRenderRequest,
+        candidate: PanoramaCandidate
+    ) {
+        candidatePreviewSnapshots[candidate.id] = CandidatePreviewSnapshot(
+            result: result,
+            request: request
+        )
+        candidatePreviewURLs[candidate.id] = result.url
+        candidatePreviewErrors.removeValue(forKey: candidate.id)
+        refreshBatchPreviewErrorText()
+    }
+
+    private func displayCandidatePreview(_ snapshot: CandidatePreviewSnapshot) {
+        panoramaURL = snapshot.result.url
+        panoramaInfo = snapshot.result
+        renderedCropPercent = snapshot.request.cropPercent
+        renderedFanPercent = snapshot.request.fanPercent
+        renderedCenterBulgePercent = snapshot.request.centerBulgePercent
+        renderedPreserveFullCanvas = snapshot.request.preserveFullCanvas
+        isGeometryPreviewDirty =
+            abs(cropPercent - snapshot.request.cropPercent) > 0.001 ||
+            abs(fanPercent - snapshot.request.fanPercent) > 0.001 ||
+            abs(centerBulgePercent - snapshot.request.centerBulgePercent) > 0.001 ||
+            preserveFullCanvas != snapshot.request.preserveFullCanvas ||
+            projection != snapshot.request.projection ||
+            edgeAnchoring != snapshot.request.edgeAnchoring
+    }
+
+    private func refreshBatchPreviewErrorText() {
+        let failures = panoramaCandidates.enumerated().compactMap { index, candidate in
+            candidatePreviewErrors[candidate.id].map { (index + 1, $0) }
         }
-        return destination
+        guard let first = failures.first else {
+            batchPreviewErrorText = nil
+            return
+        }
+        let groups = failures.map { String($0.0) }.joined(separator: "、")
+        batchPreviewErrorText = "失败 \(failures.count) 组（全景 \(groups)）：\(first.1)"
+    }
+
+    private func clearCandidatePreviews() {
+        if let panoramaURL, candidatePreviewURLs.values.contains(panoramaURL) {
+            clearPanorama()
+        }
+        if let batchPreviewDirectory {
+            try? FileManager.default.removeItem(at: batchPreviewDirectory)
+        }
+        batchPreviewDirectory = nil
+        candidatePreviewSnapshots.removeAll()
+        candidatePreviewURLs.removeAll()
+        candidatePreviewErrors.removeAll()
+        batchPreviewCurrentCandidateID = nil
+        batchPreviewErrorText = nil
     }
 
     private func beginProcessing(exporting: Bool, status: String) {
