@@ -14,6 +14,7 @@ PanoForge is an open-source, native macOS panorama stitcher built with SwiftUI, 
 - Decodes RAW files using the camera white balance.
 - Supports planar, cylindrical, spherical, and fisheye projections.
 - Performs automatic feature matching, camera estimation, and panorama stitching.
+- Recursively scans photo folders and finds likely panorama sets from visual overlap, one-way camera motion, and field-of-view coverage while deduplicating matching RAW and HIF files.
 - Uses block-based exposure compensation, multiband blending, and seamless tone matching.
 - Chooses seam sources using local sharpness and distance from lens edges.
 - Provides horizontal and vertical view adjustment, horizon rotation, edge cropping, fan curvature, center bulge, and two-dimensional edge anchoring.
@@ -80,13 +81,15 @@ swift run PanoForge
 
 ## Workflow
 
-1. Add a sequence of overlapping RAW or standard image files.
+1. Add a sequence of overlapping RAW or standard image files, or select **Scan Folder** to find likely panorama sets across an entire memory card.
 2. Choose a projection: planar for architecture or narrow views, cylindrical for wide horizontal panoramas, spherical for multi-row or ultra-wide sets, and fisheye for curved compositions.
 3. Select **Fast Preview**, then generate a preview to inspect framing and seams.
 4. Pan and zoom the preview. Use the inspector to adjust view, horizon, crop, fan curvature, center bulge, and edge anchoring.
 5. For the final render, select **Original Quality**, choose PNG or TIFF, and export.
 
 For reliable matching, keep 30%–50% overlap between adjacent frames, rotate around the lens entrance pupil, and lock exposure, white balance, and focal length. Software cannot completely remove near-field parallax caused by camera translation.
+
+Folder discovery is driven by visual overlap and geometric motion, not shooting time alone. The camera sequence number is used only to restore inspection order, so a panorama that crosses `DSC09999` remains correctly ordered.
 
 ## Preview versus original quality
 

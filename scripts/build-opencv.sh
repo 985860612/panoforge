@@ -62,7 +62,7 @@ cmake -S "$SOURCE_DIR" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
   -DCMAKE_CXX_FLAGS="-isystem $standard_library_include" \
   -DBUILD_SHARED_LIBS=ON \
-  -DBUILD_LIST=core,imgproc,imgcodecs,features,calib,stitching \
+  -DBUILD_LIST=core,imgproc,imgcodecs,features,geometry,calib,stitching \
   -DBUILD_opencv_apps=OFF \
   -DBUILD_opencv_java=OFF \
   -DBUILD_opencv_js=OFF \
