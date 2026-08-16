@@ -159,7 +159,13 @@ struct InspectorPanel: View {
 
     private var candidateSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(text: "候选全景集")
+            HStack {
+                SectionTitle(text: "候选全景集")
+                Spacer()
+                Button("生成全部预览") { model.stitchAllCandidates() }
+                    .buttonStyle(FlatButtonStyle(primary: true))
+                    .disabled(!model.canGenerateAllPreviews)
+            }
             Text("依据画面重叠、单向镜头轨迹和覆盖范围筛选；拍摄时间不作为判定依据。")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
